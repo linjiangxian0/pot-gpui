@@ -1,6 +1,6 @@
 [package]
 name = "pot-gpui"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2021"
 description = "Ultra-lightweight GPU-native cross-platform translator powered by Rust + GPUI"
 license = "GPL-3.0-only"
