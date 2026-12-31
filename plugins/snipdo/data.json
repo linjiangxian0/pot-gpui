@@ -1,0 +1,12 @@
+{
+  "name": "Pot GPUI Translation",
+  "identifier": "com.pot-gpui.snipdo.translation",
+  "icon": "icon.png",
+  "actions": [
+    {
+      "title": "Pot GPUI Translation",
+      "icon": "icon.png",
+      "powershellFile": "script.ps1"
+    }
+  ]
+}

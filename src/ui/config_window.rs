@@ -20,7 +20,10 @@ use crate::storage::backup::{
 };
 use crate::storage::history::{HistoryRecord, HistoryStore};
 use crate::system::hotkey::format_gpui_keystroke;
-use crate::system::{copy_to_clipboard, open_url, runtime};
+use crate::system::{
+    copy_to_clipboard, export_snipdo_plugin, install_snipdo_plugin, open_url,
+    reveal_in_file_manager, runtime,
+};
 use crate::ui::ai_setup_panel::AiSetupPanel;
 use crate::ui::theme::{
     active_theme, apply_selected_surface, apply_theme, faint_ink, neutral_hover, pebrel_card,
@@ -94,7 +97,7 @@ impl ConfigTab {
     const fn search_terms(self) -> &'static str {
         match self {
             Self::Services => "服务 ai 引擎 模型 provider api key deepseek openai gemini ollama google bing deepl 硅基流动 智谱 通义 kimi 豆包 groq 翻译接口",
-            Self::General => "常规 外观 主题 theme 浅色 深色 跟随系统 nord warm sand catppuccin breeze mint silver slate glass 密度 compact standard 端口 port 60828 snipdo popclip quicker http",
+            Self::General => "常规 外观 主题 theme 浅色 深色 跟随系统 nord warm sand catppuccin breeze mint silver slate glass 密度 compact standard 端口 port 60828 snipdo popclip quicker http 插件 pbar 扩展 安装 导出",
             Self::Translate => "翻译 行为 语言 目标语言 第二语言 markdown 渲染 自动复制 copy 换行 pdf 置顶 always on top 失焦 关闭 鼠标 跟随 enter 回车",
             Self::Hotkeys => "全局 快捷键 热键 hotkey shortcut keymap 划词 输入 截图 ocr 录制 alt ctrl shift",
             Self::History => "历史 记录 history sqlite 搜索 译文 原文 清空",
@@ -1257,12 +1260,62 @@ impl ConfigWindow {
             cx,
         );
 
+        let snipdo_plugin_row = self.setting_row(
+            "snipdo-plugin",
+            "SnipDo 划词插件",
+            "内置 `pot-gpui.pbar` 扩展，自动读取当前监听端口，选中文本即可一键调用 Pot GPUI 翻译。",
+            false,
+            None,
+            div()
+                .flex()
+                .items_center()
+                .justify_end()
+                .gap(px(8.0))
+                .child(
+                    Button::new("export-snipdo-btn")
+                        .small()
+                        .label("导出 .pbar")
+                        .on_click(|_, window, cx| match export_snipdo_plugin() {
+                            Ok(path) => {
+                                reveal_in_file_manager(&path);
+                                toast_success(
+                                    window,
+                                    cx,
+                                    format!("已导出插件至 {}", path.display()),
+                                );
+                            }
+                            Err(err) => {
+                                toast_error(window, cx, format!("导出 SnipDo 插件失败：{}", err));
+                            }
+                        }),
+                )
+                .child(
+                    Button::new("install-snipdo-btn")
+                        .small()
+                        .primary()
+                        .label("一键安装")
+                        .on_click(|_, window, cx| match install_snipdo_plugin() {
+                            Ok(_) => {
+                                toast_success(
+                                    window,
+                                    cx,
+                                    "已唤起 SnipDo 安装 pot-gpui.pbar（请确保已安装 SnipDo）",
+                                );
+                            }
+                            Err(err) => {
+                                toast_error(window, cx, format!("打开 SnipDo 插件失败：{}", err));
+                            }
+                        }),
+                ),
+            cx,
+        );
+
         div()
             .flex()
             .flex_col()
             .gap(px(22.0))
             .child(self.card_group("主题与外观", vec![mode_row, theme_grid_row, density_row], cx))
-            .child(self.card_group("外部扩展与接口", vec![port_row], cx))
+            .child(self.card_group("外部扩展与接口", vec![port_row, snipdo_plugin_row], cx))
             .into_any_element()
     }
 
