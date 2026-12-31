@@ -1,0 +1,229 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod event;
+mod services;
+mod storage;
+mod system;
+mod ui;
+
+use gpui::{
+    point, px, size, App, AppContext as _, Application, Bounds, Entity, TitlebarOptions,
+    WindowBounds, WindowHandle, WindowKind, WindowOptions,
+};
+use gpui_component::Root;
+use log::info;
+
+use crate::config::ConfigStore;
+use crate::event::{init_event_bus, AppEvent};
+use crate::storage::history::HistoryStore;
+use crate::system::hotkey::HotkeyController;
+use crate::system::tray::TrayController;
+use crate::ui::apply_theme_preference;
+use crate::ui::config_window::ConfigWindow;
+use crate::ui::translate_window::TranslateWindow;
+
+struct WindowRegistry {
+    config_window: Option<WindowHandle<Root>>,
+    translate_window: Option<(WindowHandle<Root>, Entity<TranslateWindow>)>,
+}
+
+fn open_or_focus_config(
+    registry: &mut WindowRegistry,
+    config: ConfigStore,
+    history: HistoryStore,
+    cx: &mut App,
+) {
+    if let Some(handle) = registry.config_window {
+        if handle
+            .update(cx, |_, window, _| {
+                window.activate_window();
+            })
+            .is_ok()
+        {
+            return;
+        }
+    }
+
+    let bounds = Bounds::centered(None, size(px(860.0), px(620.0)), cx);
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Pot GPUI · 设置".into()),
+            appears_transparent: false,
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    if let Ok(handle) = cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| ConfigWindow::new(config, history, window, cx));
+        cx.new(|cx| Root::new(view, window, cx))
+    }) {
+        registry.config_window = Some(handle);
+    }
+}
+
+fn open_or_update_translate(
+    registry: &mut WindowRegistry,
+    config: ConfigStore,
+    history: HistoryStore,
+    initial_text: String,
+    cx: &mut App,
+) {
+    if let Some((handle, view_entity)) = &registry.translate_window {
+        let text_clone = initial_text.clone();
+        if handle
+            .update(cx, |_, window, cx| {
+                view_entity.update(cx, |view, cx| {
+                    view.set_text_and_translate(text_clone, window, cx);
+                });
+                window.activate_window();
+            })
+            .is_ok()
+        {
+            return;
+        }
+    }
+
+    let cfg = config.get();
+    let popup_size = size(px(460.0), px(540.0));
+    let bounds = if cfg.follow_mouse {
+        if let Some((mx, my)) = system::cursor_position() {
+            Bounds::new(point(px((mx + 12) as f32), px((my + 12) as f32)), popup_size)
+        } else {
+            Bounds::centered(None, popup_size, cx)
+        }
+    } else {
+        Bounds::centered(None, popup_size, cx)
+    };
+
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        kind: WindowKind::PopUp,
+        titlebar: Some(TitlebarOptions {
+            title: Some("Pot GPUI".into()),
+            appears_transparent: false,
+            ..Default::default()
+        }),
+        focus: true,
+        ..Default::default()
+    };
+
+    let mut created_view: Option<Entity<TranslateWindow>> = None;
+    if let Ok(handle) = cx.open_window(options, |window, cx| {
+        let view = cx.new(|cx| TranslateWindow::new(config, history, initial_text, window, cx));
+        created_view = Some(view.clone());
+        cx.new(|cx| Root::new(view, window, cx))
+    }) {
+        if let Some(v) = created_view {
+            registry.translate_window = Some((handle, v));
+        }
+    }
+}
+
+fn main() {
+    env_logger::init();
+    info!("Starting Pot GPUI...");
+
+    let config_store = ConfigStore::load();
+    let history_store = HistoryStore::open().expect("open history sqlite");
+    let cfg_snapshot = config_store.get();
+
+    // Warm up offline language detector in background
+    std::thread::spawn(system::lang_detect::warm_up);
+
+    // Start SnipDo / PopClip / Quicker HTTP server (default 127.0.0.1:60828)
+    let event_rx = init_event_bus();
+    system::server::start_http_server(cfg_snapshot.server_port);
+
+    // Start native system tray and global shortcuts
+    let _tray = TrayController::start();
+    let _hotkeys = HotkeyController::start(&cfg_snapshot.hotkeys);
+
+    Application::new()
+        .with_assets(gpui_component_assets::Assets)
+        .run(move |cx: &mut App| {
+            gpui_component::init(cx);
+            apply_theme_preference(cfg_snapshot.theme, cx);
+
+            let registry = std::rc::Rc::new(std::cell::RefCell::new(WindowRegistry {
+                config_window: None,
+                translate_window: None,
+            }));
+
+            // Open Settings window on startup
+            open_or_focus_config(
+                &mut registry.borrow_mut(),
+                config_store.clone(),
+                history_store.clone(),
+                cx,
+            );
+
+            // Zero-polling async event dispatcher for SnipDo / Hotkey / Tray events
+            let cfg_loop = config_store.clone();
+            let hist_loop = history_store.clone();
+            let reg_loop = registry.clone();
+            cx.spawn(async move |cx| {
+                while let Ok(ev) = event_rx.recv().await {
+                    let _ = cx.update(|cx| match ev {
+                        AppEvent::TranslateText(text) => {
+                            open_or_update_translate(
+                                &mut reg_loop.borrow_mut(),
+                                cfg_loop.clone(),
+                                hist_loop.clone(),
+                                text,
+                                cx,
+                            );
+                        }
+                        AppEvent::SelectionTranslate => {
+                            let selected = system::grab_selection_text();
+                            open_or_update_translate(
+                                &mut reg_loop.borrow_mut(),
+                                cfg_loop.clone(),
+                                hist_loop.clone(),
+                                selected,
+                                cx,
+                            );
+                        }
+                        AppEvent::InputTranslate => {
+                            open_or_update_translate(
+                                &mut reg_loop.borrow_mut(),
+                                cfg_loop.clone(),
+                                hist_loop.clone(),
+                                String::new(),
+                                cx,
+                            );
+                        }
+                        AppEvent::OcrTranslate { .. } => {
+                            let ocr_lang = cfg_loop.get().ocr_lang;
+                            let text = system::ocr::capture_and_ocr(&ocr_lang)
+                                .unwrap_or_else(|e| format!("OCR 识别失败: {}", e));
+                            open_or_update_translate(
+                                &mut reg_loop.borrow_mut(),
+                                cfg_loop.clone(),
+                                hist_loop.clone(),
+                                text,
+                                cx,
+                            );
+                        }
+                        AppEvent::OpenConfig => {
+                            open_or_focus_config(
+                                &mut reg_loop.borrow_mut(),
+                                cfg_loop.clone(),
+                                hist_loop.clone(),
+                                cx,
+                            );
+                        }
+                        AppEvent::ConfigChanged => {
+                            cx.refresh_windows();
+                        }
+                        AppEvent::Quit => {
+                            cx.quit();
+                        }
+                    });
+                }
+            })
+            .detach();
+        });
+}

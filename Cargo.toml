@@ -1,0 +1,74 @@
+[package]
+name = "pot-gpui"
+version = "0.1.0"
+edition = "2021"
+description = "Ultra-lightweight GPU-native cross-platform translator powered by Rust + GPUI"
+license = "GPL-3.0-only"
+
+[dependencies]
+# GPU-native UI framework & modern component library
+gpui = "0.2"
+gpui-component = "0.5"
+gpui-component-assets = "0.5"
+
+# Async runtime & streaming HTTP client (rustls avoids OpenSSL setup issues)
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+futures-util = "0.3"
+async-channel = "2.3"
+
+# SnipDo / PopClip / Quicker local HTTP server
+tiny_http = "0.12"
+
+# Native system integration (no WebView / no Tauri)
+tray-icon = "0.19"
+muda = "0.15"
+global-hotkey = "0.6"
+selection = "1.2"
+arboard = "3.4"
+mouse_position = "0.1"
+screenshots = "=0.7.2"
+
+# Local SQLite history & offline language detection
+rusqlite = { version = "0.32", features = ["bundled"] }
+lingua = { version = "1.6", default-features = false, features = [
+    "chinese",
+    "japanese",
+    "english",
+    "korean",
+    "french",
+    "spanish",
+    "german",
+    "russian",
+    "italian",
+    "portuguese",
+] }
+
+# Serialization & utilities
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+dirs = "5"
+chrono = { version = "0.4", features = ["clock"] }
+uuid = { version = "1", features = ["v4"] }
+anyhow = "1"
+log = "0.4"
+env_logger = "0.11"
+urlencoding = "2.1"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Foundation",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Foundation",
+    "Globalization",
+    "Storage",
+    "Storage_Streams",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
