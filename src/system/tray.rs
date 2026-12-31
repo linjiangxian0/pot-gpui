@@ -63,25 +63,16 @@ impl TrayController {
     }
 }
 
-/// Generates a clean 32x32 rounded indigo badge icon in memory so the binary
-/// stays completely self-contained with zero external icon files required.
+/// Embedded 32x32 RGBA fallback of the Apple-style squircle app icon.
+const TRAY_ICON_RGBA: &[u8] = include_bytes!("../../assets/tray_icon_32.rgba");
+
+/// Loads the DPI-matched multi-resolution icon from the Windows EXE resource (ID 1),
+/// falling back to the embedded 32x32 RGBA squircle icon on all platforms.
 fn build_default_tray_icon() -> Icon {
-    const SIZE: u32 = 32;
-    let mut rgba = vec![0u8; (SIZE * SIZE * 4) as usize];
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let idx = ((y * SIZE + x) * 4) as usize;
-            let dx = (x as f32) - 15.5;
-            let dy = (y as f32) - 15.5;
-            let dist = (dx * dx + dy * dy).sqrt();
-            if dist <= 14.5 {
-                let t = (x as f32 + y as f32) / 64.0;
-                rgba[idx] = (59.0 + t * 40.0) as u8;
-                rgba[idx + 1] = (130.0 - t * 28.0) as u8;
-                rgba[idx + 2] = 246;
-                rgba[idx + 3] = 255;
-            }
-        }
+    #[cfg(target_os = "windows")]
+    if let Ok(icon) = Icon::from_resource(1, None) {
+        return icon;
     }
-    Icon::from_rgba(rgba, SIZE, SIZE).expect("valid tray icon rgba")
+
+    Icon::from_rgba(TRAY_ICON_RGBA.to_vec(), 32, 32).expect("valid tray icon rgba")
 }

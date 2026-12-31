@@ -24,6 +24,7 @@ use crate::ui::config_window::ConfigWindow;
 use crate::ui::translate_window::TranslateWindow;
 
 struct WindowRegistry {
+    _tray: TrayController,
     config_window: Option<WindowHandle<Root>>,
     translate_window: Option<(WindowHandle<Root>, Entity<TranslateWindow>)>,
 }
@@ -53,6 +54,7 @@ fn open_or_focus_config(
     };
 
     if let Ok(handle) = cx.open_window(options, |window, cx| {
+        system::set_window_icon(window);
         let view = cx.new(|cx| ConfigWindow::new(config, history, window, cx));
         cx.new(|cx| Root::new(view, window, cx))
     }) {
@@ -108,6 +110,7 @@ fn open_or_update_translate(
 
     let mut created_view: Option<Entity<TranslateWindow>> = None;
     if let Ok(handle) = cx.open_window(options, |window, cx| {
+        system::set_window_icon(window);
         let view = cx.new(|cx| {
             TranslateWindow::new(config, history, initial_text, auto_translate, window, cx)
         });
@@ -134,14 +137,14 @@ fn main() {
     let event_rx = init_event_bus();
     system::server::start_http_server(cfg_snapshot.server_port);
 
-    // Start native system tray
-    let _tray = TrayController::start();
-
     Application::new()
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
             apply_theme_preference(cfg_snapshot.theme, cfg_snapshot.theme_preset, cx);
+
+            // Start native system tray on the GPUI UI thread so Win32 DPI & message pump are active
+            let tray = TrayController::start();
 
             // Keep HotkeyController on the main UI thread so global hotkeys can hot-reload live
             let hotkeys = std::rc::Rc::new(std::cell::RefCell::new(HotkeyController::start(
@@ -149,6 +152,7 @@ fn main() {
             )));
 
             let registry = std::rc::Rc::new(std::cell::RefCell::new(WindowRegistry {
+                _tray: tray,
                 config_window: None,
                 translate_window: None,
             }));

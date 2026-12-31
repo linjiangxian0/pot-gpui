@@ -148,3 +148,67 @@ pub fn set_window_always_on_top(window: &gpui::Window, topmost: bool) {
 
 #[cfg(not(target_os = "windows"))]
 pub fn set_window_always_on_top(_window: &gpui::Window, _topmost: bool) {}
+
+/// Applies the embedded multi-resolution app icon (resource ID 1) to a GPUI window's
+/// taskbar button, Alt-Tab card, and window chrome (`WM_SETICON`).
+#[cfg(target_os = "windows")]
+pub fn set_window_icon(window: &gpui::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::core::PCWSTR;
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, LoadImageW, SendMessageW, ICON_BIG, ICON_SMALL, IMAGE_ICON,
+        LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, WM_SETICON,
+    };
+
+    if let Ok(handle) = HasWindowHandle::window_handle(window) {
+        if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+            let hwnd = HWND(win32.hwnd.get() as *mut _);
+            unsafe {
+                if let Ok(hmodule) = GetModuleHandleW(None) {
+                    let hinst = HINSTANCE::from(hmodule);
+                    let res_id = PCWSTR(1usize as *const u16);
+                    let big_w = GetSystemMetrics(SM_CXICON).max(32);
+                    let big_h = GetSystemMetrics(SM_CYICON).max(32);
+                    let sm_w = GetSystemMetrics(SM_CXSMICON).max(16);
+                    let sm_h = GetSystemMetrics(SM_CYSMICON).max(16);
+
+                    if let Ok(big) = LoadImageW(
+                        hinst,
+                        res_id,
+                        IMAGE_ICON,
+                        big_w,
+                        big_h,
+                        LR_DEFAULTCOLOR,
+                    ) {
+                        let _ = SendMessageW(
+                            hwnd,
+                            WM_SETICON,
+                            WPARAM(ICON_BIG as usize),
+                            LPARAM(big.0 as isize),
+                        );
+                    }
+                    if let Ok(small) = LoadImageW(
+                        hinst,
+                        res_id,
+                        IMAGE_ICON,
+                        sm_w,
+                        sm_h,
+                        LR_DEFAULTCOLOR,
+                    ) {
+                        let _ = SendMessageW(
+                            hwnd,
+                            WM_SETICON,
+                            WPARAM(ICON_SMALL as usize),
+                            LPARAM(small.0 as isize),
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_window_icon(_window: &gpui::Window) {}
