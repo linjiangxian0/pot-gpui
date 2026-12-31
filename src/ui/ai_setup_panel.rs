@@ -1,7 +1,6 @@
 use gpui::{div, prelude::*, px, Context, Entity, FontWeight, SharedString, Window};
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
-use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _};
+use gpui_component::{ActiveTheme as _, Icon, IconName};
 
 use crate::config::presets::{
     build_prompt_pair, AiProviderPreset, GEMINI_SUGGESTED_MODELS, OLLAMA_SUGGESTED_MODELS,
@@ -14,7 +13,7 @@ use crate::ui::theme::{
     accent_text, apply_selected_surface, faint_ink, neutral_hover, pebrel_card, settings_hairline,
     TEXT_BODY, TEXT_LEAD, TEXT_META,
 };
-use crate::ui::widgets::{PebrelSwitch, SegmentedControl};
+use crate::ui::widgets::{PebrelSwitch, SegmentedControl, UiButton};
 
 #[derive(Debug, Clone)]
 enum TestStatus {
@@ -495,9 +494,9 @@ impl Render for AiSetupPanel {
                                 )
                                 .when(!key_url.is_empty(), |el| {
                                     el.child(
-                                        Button::new("open-key-url-btn")
-                                            .xsmall()
-                                            .ghost()
+                                        UiButton::new("open-key-url-btn")
+                                            .sm()
+                                            .subtle()
                                             .icon(IconName::ExternalLink)
                                             .label("获取 API Key")
                                             .on_click(move |_, _, _| {
@@ -506,7 +505,7 @@ impl Render for AiSetupPanel {
                                     )
                                 }),
                         )
-                        .child(Input::new(&self.api_key_input).small().mask_toggle()),
+                        .child(Input::new(&self.api_key_input).mask_toggle()),
                 )
             })
             // Step 3: Model + live fetch + clickable chips
@@ -528,9 +527,9 @@ impl Render for AiSetupPanel {
                                     .child("模型"),
                             )
                             .child(
-                                Button::new("fetch-models-btn")
-                                    .xsmall()
-                                    .ghost()
+                                UiButton::new("fetch-models-btn")
+                                    .sm()
+                                    .subtle()
                                     .icon(IconName::Search)
                                     .label(if self.is_fetching_models {
                                         "拉取中…"
@@ -542,7 +541,7 @@ impl Render for AiSetupPanel {
                                     })),
                             ),
                     )
-                    .child(Input::new(&self.model_input).small())
+                    .child(Input::new(&self.model_input))
                     .when_some(self.fetch_notice.clone(), |el, note| {
                         el.child(
                             div()
@@ -649,7 +648,7 @@ impl Render for AiSetupPanel {
                                                         .text_color(colors.muted_foreground)
                                                         .child("显示名称"),
                                                 )
-                                                .child(Input::new(&self.name_input).small()),
+                                                .child(Input::new(&self.name_input)),
                                         )
                                         .child(
                                             div()
@@ -664,7 +663,7 @@ impl Render for AiSetupPanel {
                                                         .text_color(colors.muted_foreground)
                                                         .child("API 端点地址"),
                                                 )
-                                                .child(Input::new(&self.endpoint_input).small()),
+                                                .child(Input::new(&self.endpoint_input)),
                                         ),
                                 )
                                 .child(
@@ -792,9 +791,10 @@ impl Render for AiSetupPanel {
             )
             // Test Button Row
             .child(
-                div().flex().items_center().gap(px(8.0)).child(
-                    Button::new("ai-test-btn")
-                        .small()
+                div().flex().items_center().gap(px(10.0)).child(
+                    UiButton::new("ai-test-btn")
+                        .md()
+                        .secondary()
                         .label(if matches!(self.test_status, TestStatus::Testing) {
                             "测试中…"
                         } else {

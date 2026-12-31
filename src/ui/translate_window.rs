@@ -4,10 +4,9 @@ use gpui::{
     div, prelude::*, px, relative, Context, Entity, FontWeight, KeyDownEvent, SharedString,
     Subscription, Window,
 };
-use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::text::TextView;
-use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar};
+use gpui_component::{ActiveTheme as _, Icon, IconName, TitleBar};
 
 use crate::config::{AutoCopyMode, ConfigStore, ServiceInstance, ThemePreference};
 use crate::event::{emit, AppEvent};
@@ -22,7 +21,7 @@ use crate::ui::theme::{
     TEXT_LEAD, TEXT_META,
 };
 use crate::ui::widgets::{
-    render_toast_layer, toast_info, toast_success, CopyFeedback,
+    render_toast_layer, toast_info, toast_success, CopyFeedback, UiButton,
 };
 use crate::ui::kbd_chip;
 
@@ -530,7 +529,6 @@ impl Render for TranslateWindow {
         let hover_bg = neutral_hover(cx);
         let accent_fg = accent_text(cx);
         let is_dark = cx.theme().is_dark();
-        let active_pill_bg = colors.primary.opacity(if is_dark { 0.20 } else { 0.12 });
         let lang_strip_bg = if is_dark {
             rgba_hsla([118, 118, 128, 56])
         } else {
@@ -616,9 +614,9 @@ impl Render for TranslateWindow {
                             ),
                     )
                     .child(
-                        Button::new(SharedString::from(format!("retry-card-{}", idx)))
-                            .xsmall()
-                            .ghost()
+                        UiButton::new(SharedString::from(format!("retry-card-{}", idx)))
+                            .sm()
+                            .subtle()
                             .icon(IconName::Redo2)
                             .label("重试")
                             .on_click(cx.listener(move |this, _, _, cx| {
@@ -731,8 +729,8 @@ impl Render for TranslateWindow {
                                 }),
                         )
                         .child(
-                            Button::new(SharedString::from(format!("collapse-{}", idx)))
-                                .xsmall()
+                            UiButton::new(SharedString::from(format!("collapse-{}", idx)))
+                                .sm()
                                 .ghost()
                                 .icon(if card.collapsed {
                                     IconName::ChevronRight
@@ -757,21 +755,21 @@ impl Render for TranslateWindow {
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .px(px(12.0))
-                                .pb(px(8.0))
+                                .px(px(14.0))
+                                .pb(px(10.0))
                                 .pt(px(2.0))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(8.0))
                                         .child(
-                                            Button::new(SharedString::from(format!(
+                                            UiButton::new(SharedString::from(format!(
                                                 "tts-res-{}",
                                                 idx
                                             )))
-                                            .xsmall()
-                                            .ghost()
+                                            .sm()
+                                            .subtle()
                                             .icon(IconName::Bell)
                                             .label("朗读")
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -784,24 +782,22 @@ impl Render for TranslateWindow {
                                             })),
                                         )
                                         .child(
-                                            Button::new(SharedString::from(format!(
+                                            UiButton::new(SharedString::from(format!(
                                                 "copy-res-{}",
                                                 idx
                                             )))
-                                            .xsmall()
-                                            .ghost()
-                                            .icon(
-                                                Icon::new(if is_copied {
-                                                    IconName::Check
-                                                } else {
-                                                    IconName::Copy
-                                                })
-                                                .text_color(if is_copied {
-                                                    colors.success
-                                                } else {
-                                                    colors.muted_foreground
-                                                }),
-                                            )
+                                            .sm()
+                                            .subtle()
+                                            .icon(if is_copied {
+                                                IconName::Check
+                                            } else {
+                                                IconName::Copy
+                                            })
+                                            .icon_color(if is_copied {
+                                                colors.success
+                                            } else {
+                                                colors.muted_foreground
+                                            })
                                             .label(if is_copied { "已复制" } else { "复制" })
                                             .tooltip(format!("复制译文 (Ctrl+{})", idx + 1))
                                             .on_click(cx.listener(move |this, _, window, cx| {
@@ -847,7 +843,7 @@ impl Render for TranslateWindow {
             // Apple HIG Integrated Frameless Title Bar
             .child(
                 TitleBar::new()
-                    .h(px(40.0))
+                    .h(px(42.0))
                     .bg(canvas_bg)
                     .border_b_1()
                     .border_color(hairline)
@@ -887,9 +883,10 @@ impl Render for TranslateWindow {
                                     .gap(px(4.0))
                                     .when(self.is_speaking, |el| {
                                         el.child(
-                                            Button::new("stop-tts-btn")
-                                                .xsmall()
-                                                .ghost()
+                                            UiButton::new("stop-tts-btn")
+                                                .sm()
+                                                .danger_subtle()
+                                                .in_titlebar()
                                                 .icon(IconName::Close)
                                                 .label("停止朗读")
                                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -901,51 +898,42 @@ impl Render for TranslateWindow {
                                         )
                                     })
                                     .child(
-                                        div()
-                                            .rounded(px(7.0))
-                                            .when(render_md, |d| d.bg(active_pill_bg))
-                                            .child(
-                                                Button::new("toggle-md-btn")
-                                                    .xsmall()
-                                                    .ghost()
-                                                    .icon(
-                                                        Icon::new(if render_md {
-                                                            IconName::BookOpen
-                                                        } else {
-                                                            IconName::File
-                                                        })
-                                                        .text_color(if render_md {
-                                                            accent_fg
-                                                        } else {
-                                                            colors.muted_foreground
-                                                        }),
-                                                    )
-                                                    .tooltip(if render_md {
-                                                        "当前：Markdown 原生渲染（点击切换纯文本）"
+                                        UiButton::new("toggle-md-btn")
+                                            .sm()
+                                            .ghost()
+                                            .in_titlebar()
+                                            .selected(render_md)
+                                            .icon(if render_md {
+                                                IconName::BookOpen
+                                            } else {
+                                                IconName::File
+                                            })
+                                            .tooltip(if render_md {
+                                                "当前：Markdown 原生渲染（点击切换纯文本）"
+                                            } else {
+                                                "当前：纯文本视图（点击切换 Markdown 渲染）"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.render_markdown = !this.render_markdown;
+                                                let md = this.render_markdown;
+                                                this.config.update(|c| c.render_markdown = md);
+                                                toast_info(
+                                                    window,
+                                                    cx,
+                                                    if md {
+                                                        "已切换为原生 Markdown 渲染"
                                                     } else {
-                                                        "当前：纯文本视图（点击切换 Markdown 渲染）"
-                                                    })
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.render_markdown = !this.render_markdown;
-                                                        let md = this.render_markdown;
-                                                        this.config.update(|c| c.render_markdown = md);
-                                                        toast_info(
-                                                            window,
-                                                            cx,
-                                                            if md {
-                                                                "已切换为原生 Markdown 渲染"
-                                                            } else {
-                                                                "已切换为纯文本显示"
-                                                            },
-                                                        );
-                                                        cx.notify();
-                                                    })),
-                                            ),
+                                                        "已切换为纯文本显示"
+                                                    },
+                                                );
+                                                cx.notify();
+                                            })),
                                     )
                                     .child(
-                                        Button::new("quick-ocr-btn")
-                                            .xsmall()
+                                        UiButton::new("quick-ocr-btn")
+                                            .sm()
                                             .ghost()
+                                            .in_titlebar()
                                             .icon(IconName::Frame)
                                             .tooltip("框选截图 OCR 翻译")
                                             .on_click(|_, _, _| {
@@ -955,50 +943,41 @@ impl Render for TranslateWindow {
                                             }),
                                     )
                                     .child(
-                                        div()
-                                            .rounded(px(7.0))
-                                            .when(self.pinned, |d| d.bg(active_pill_bg))
-                                            .child(
-                                                Button::new("pin-window-btn")
-                                                    .xsmall()
-                                                    .ghost()
-                                                    .icon(
-                                                        Icon::new(if self.pinned {
-                                                            IconName::Star
-                                                        } else {
-                                                            IconName::StarOff
-                                                        })
-                                                        .text_color(if self.pinned {
-                                                            accent_fg
-                                                        } else {
-                                                            colors.muted_foreground
-                                                        }),
-                                                    )
-                                                    .tooltip(if self.pinned {
-                                                        "已置顶 (Ctrl+P 取消)"
+                                        UiButton::new("pin-window-btn")
+                                            .sm()
+                                            .ghost()
+                                            .in_titlebar()
+                                            .selected(self.pinned)
+                                            .icon(if self.pinned {
+                                                IconName::Star
+                                            } else {
+                                                IconName::StarOff
+                                            })
+                                            .tooltip(if self.pinned {
+                                                "已置顶 (Ctrl+P 取消)"
+                                            } else {
+                                                "置顶窗口 (Ctrl+P)"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.pinned = !this.pinned;
+                                                set_window_always_on_top(window, this.pinned);
+                                                toast_info(
+                                                    window,
+                                                    cx,
+                                                    if this.pinned {
+                                                        "浮窗已置顶"
                                                     } else {
-                                                        "置顶窗口 (Ctrl+P)"
-                                                    })
-                                                    .on_click(cx.listener(|this, _, window, cx| {
-                                                        this.pinned = !this.pinned;
-                                                        set_window_always_on_top(window, this.pinned);
-                                                        toast_info(
-                                                            window,
-                                                            cx,
-                                                            if this.pinned {
-                                                                "浮窗已置顶"
-                                                            } else {
-                                                                "已取消置顶"
-                                                            },
-                                                        );
-                                                        cx.notify();
-                                                    })),
-                                            ),
+                                                        "已取消置顶"
+                                                    },
+                                                );
+                                                cx.notify();
+                                            })),
                                     )
                                     .child(
-                                        Button::new("open-settings-btn")
-                                            .xsmall()
+                                        UiButton::new("open-settings-btn")
+                                            .sm()
                                             .ghost()
+                                            .in_titlebar()
                                             .icon(IconName::Settings)
                                             .tooltip("偏好设置 (Ctrl+,)")
                                             .on_click(|_, _, _| emit(AppEvent::OpenConfig)),
@@ -1042,11 +1021,11 @@ impl Render for TranslateWindow {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(4.0))
+                                            .gap(px(5.0))
                                             .when(has_source, |el| {
                                                 el.child(
-                                                    Button::new("src-speak")
-                                                        .xsmall()
+                                                    UiButton::new("src-speak")
+                                                        .sm()
                                                         .ghost()
                                                         .icon(IconName::Bell)
                                                         .tooltip("朗读原文")
@@ -1075,21 +1054,19 @@ impl Render for TranslateWindow {
                                                         })),
                                                 )
                                                 .child(
-                                                    Button::new("src-copy")
-                                                        .xsmall()
+                                                    UiButton::new("src-copy")
+                                                        .sm()
                                                         .ghost()
-                                                        .icon(
-                                                            Icon::new(if source_copied {
-                                                                IconName::Check
-                                                            } else {
-                                                                IconName::Copy
-                                                            })
-                                                            .text_color(if source_copied {
-                                                                colors.success
-                                                            } else {
-                                                                colors.muted_foreground
-                                                            }),
-                                                        )
+                                                        .icon(if source_copied {
+                                                            IconName::Check
+                                                        } else {
+                                                            IconName::Copy
+                                                        })
+                                                        .icon_color(if source_copied {
+                                                            colors.success
+                                                        } else {
+                                                            colors.muted_foreground
+                                                        })
                                                         .tooltip("复制原文")
                                                         .on_click(cx.listener(|this, _, window, cx| {
                                                             let txt = this
@@ -1107,9 +1084,9 @@ impl Render for TranslateWindow {
                                                         })),
                                                 )
                                                 .child(
-                                                    Button::new("src-newline")
-                                                        .xsmall()
-                                                        .ghost()
+                                                    UiButton::new("src-newline")
+                                                        .sm()
+                                                        .subtle()
                                                         .icon(IconName::Replace)
                                                         .label("去换行")
                                                         .tooltip("移除 PDF 断行与连字符并重新翻译")
@@ -1131,9 +1108,9 @@ impl Render for TranslateWindow {
                                                         })),
                                                 )
                                                 .child(
-                                                    Button::new("src-clear")
-                                                        .xsmall()
-                                                        .ghost()
+                                                    UiButton::new("src-clear")
+                                                        .sm()
+                                                        .danger_ghost()
                                                         .icon(IconName::Delete)
                                                         .tooltip("清空 (Ctrl+L)")
                                                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1164,8 +1141,8 @@ impl Render for TranslateWindow {
                                                 )
                                             })
                                             .child(
-                                                Button::new("do-translate")
-                                                    .small()
+                                                UiButton::new("do-translate")
+                                                    .sm()
                                                     .primary()
                                                     .label("翻译")
                                                     .tooltip("翻译 (Ctrl+Enter)")
@@ -1226,8 +1203,8 @@ impl Render for TranslateWindow {
                                             ),
                                     )
                                     .child(
-                                        Button::new("swap-lang-btn")
-                                            .small()
+                                        UiButton::new("swap-lang-btn")
+                                            .sm()
                                             .ghost()
                                             .label("⇄")
                                             .tooltip("互换语言 (Ctrl+Shift+S)")
@@ -1315,9 +1292,9 @@ impl Render for TranslateWindow {
                                                 .child("输入任意文本，即刻获得多引擎流式译文"),
                                         )
                                         .child(
-                                            Button::new("empty-ocr-btn")
-                                                .small()
-                                                .ghost()
+                                            UiButton::new("empty-ocr-btn")
+                                                .md()
+                                                .secondary()
                                                 .icon(IconName::Frame)
                                                 .label("截图 OCR 翻译")
                                                 .on_click(|_, _, _| {

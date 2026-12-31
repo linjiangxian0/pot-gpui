@@ -6,13 +6,14 @@ use std::time::{Duration, Instant};
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
     div, font, hsla, point, px, relative, Animation, AnimationExt as _, AnyElement, App, BoxShadow,
-    Context, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
-    StyledText, Task, TextRun, Window, WindowId,
+    ClickEvent, Context, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _,
+    Styled as _, StyledText, Task, TextRun, Window, WindowId,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::notification::Notification;
-use gpui_component::{ActiveTheme as _, Disableable as _, Root, WindowExt as _};
+use gpui_component::tooltip::Tooltip;
+use gpui_component::{ActiveTheme as _, Disableable as _, Icon, Root, WindowExt as _};
 
 use crate::ui::theme;
 
@@ -299,8 +300,31 @@ impl RenderOnce for SegmentedControl {
 
         let t = cx.theme();
         // Meet macOS >= 28pt default control height (`accessibility.md › Mobility`)
-        let height = px(if self.compact { 26.0 } else { 28.0 });
+        let height = px(if self.compact { 28.0 } else { 30.0 });
         let radius = px(7.0);
+        let pad_x = if self.compact { 22.0 } else { 28.0 };
+        let min_seg = if self.compact { 58.0 } else { 68.0 };
+
+        // Strictly equal segment widths (`segmented-controls.md › Best practices`)
+        let seg_w = self
+            .labels
+            .iter()
+            .map(|lbl| {
+                let text_w: f32 = lbl
+                    .chars()
+                    .map(|ch| {
+                        if ch.is_ascii() {
+                            theme::TEXT_META * 0.58
+                        } else {
+                            theme::TEXT_META * 1.06
+                        }
+                    })
+                    .sum();
+                (text_w + pad_x).ceil()
+            })
+            .fold(min_seg, f32::max);
+        let inner_w = seg_w * count as f32;
+
         let track_bg = if t.is_dark() {
             theme::rgba_hsla([118, 118, 128, 61])
         } else {
@@ -341,10 +365,9 @@ impl RenderOnce for SegmentedControl {
             };
             div()
                 .id(item_id)
-                .flex_1()
-                .min_w(px(48.0))
+                .w(px(seg_w))
+                .flex_shrink_0()
                 .h(height)
-                .px(px(if self.compact { 10.0 } else { 12.0 }))
                 .rounded(radius)
                 .flex()
                 .items_center()
@@ -372,18 +395,360 @@ impl RenderOnce for SegmentedControl {
 
         div()
             .id(SharedString::from(format!("seg-track-{}", self.id)))
+            .flex_shrink_0()
             .p(px(2.5))
             .rounded(radius + px(2.5))
             .bg(track_bg)
             .child(
                 div()
                     .relative()
+                    .w(px(inner_w))
                     .flex()
                     .items_center()
                     .h(height)
                     .child(indicator)
                     .children(buttons),
             )
+    }
+}
+
+// ── Unified macOS Push Button (`buttons.md` + `gemini-frontend-design`) ──────
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiButtonVariant {
+    Primary,
+    #[default]
+    Secondary,
+    Subtle,
+    Ghost,
+    Danger,
+    DangerSubtle,
+    DangerGhost,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum UiButtonSize {
+    #[default]
+    Md,
+    Sm,
+    InlineIcon,
+}
+
+#[derive(IntoElement)]
+pub struct UiButton {
+    id: SharedString,
+    variant: UiButtonVariant,
+    size: UiButtonSize,
+    label: Option<SharedString>,
+    icon: Option<Icon>,
+    icon_color: Option<Hsla>,
+    selected: bool,
+    in_titlebar: bool,
+    tooltip: Option<SharedString>,
+    on_click: Option<Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>>,
+}
+
+impl UiButton {
+    pub fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            variant: UiButtonVariant::Secondary,
+            size: UiButtonSize::Md,
+            label: None,
+            icon: None,
+            icon_color: None,
+            selected: false,
+            in_titlebar: false,
+            tooltip: None,
+            on_click: None,
+        }
+    }
+
+    pub fn primary(mut self) -> Self {
+        self.variant = UiButtonVariant::Primary;
+        self
+    }
+
+    pub fn secondary(mut self) -> Self {
+        self.variant = UiButtonVariant::Secondary;
+        self
+    }
+
+    pub fn subtle(mut self) -> Self {
+        self.variant = UiButtonVariant::Subtle;
+        self
+    }
+
+    pub fn ghost(mut self) -> Self {
+        self.variant = UiButtonVariant::Ghost;
+        self
+    }
+
+    pub fn danger(mut self) -> Self {
+        self.variant = UiButtonVariant::Danger;
+        self
+    }
+
+    pub fn danger_subtle(mut self) -> Self {
+        self.variant = UiButtonVariant::DangerSubtle;
+        self
+    }
+
+    pub fn danger_ghost(mut self) -> Self {
+        self.variant = UiButtonVariant::DangerGhost;
+        self
+    }
+
+    pub fn md(mut self) -> Self {
+        self.size = UiButtonSize::Md;
+        self
+    }
+
+    pub fn sm(mut self) -> Self {
+        self.size = UiButtonSize::Sm;
+        self
+    }
+
+    pub fn inline_icon(mut self) -> Self {
+        self.size = UiButtonSize::InlineIcon;
+        self
+    }
+
+    pub fn label(mut self, label: impl Into<SharedString>) -> Self {
+        self.label = Some(label.into());
+        self
+    }
+
+    pub fn icon(mut self, icon: impl Into<Icon>) -> Self {
+        self.icon = Some(icon.into());
+        self
+    }
+
+    pub fn icon_color(mut self, color: Hsla) -> Self {
+        self.icon_color = Some(color);
+        self
+    }
+
+    pub fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
+    /// Marks the button as hosted inside a draggable `TitleBar` so Windows
+    /// `WM_NCHITTEST` treats it as client area (`HTCLIENT`) instead of `HTCAPTION`.
+    pub fn in_titlebar(mut self) -> Self {
+        self.in_titlebar = true;
+        self
+    }
+
+    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
+        self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn on_click<F>(mut self, handler: F) -> Self
+    where
+        F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    {
+        self.on_click = Some(Rc::new(handler));
+        self
+    }
+}
+
+impl RenderOnce for UiButton {
+    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let t = cx.theme();
+        let is_dark = t.is_dark();
+        let icon_only = self.label.is_none();
+        let has_icon = self.icon.is_some();
+
+        let (height, pad_x, radius, font_size, icon_px, gap) = match self.size {
+            UiButtonSize::Md => (
+                32.0,
+                if has_icon { 12.0 } else { 14.0 },
+                8.0,
+                theme::TEXT_BODY,
+                if icon_only { 15.5 } else { 14.5 },
+                6.0,
+            ),
+            UiButtonSize::Sm => (
+                28.0,
+                if has_icon { 10.0 } else { 12.0 },
+                7.0,
+                theme::TEXT_META,
+                if icon_only { 15.0 } else { 13.5 },
+                5.0,
+            ),
+            UiButtonSize::InlineIcon => (24.0, 0.0, 6.0, theme::TEXT_META, 13.0, 0.0),
+        };
+
+        let (bg, border, fg, hover_bg, hover_border, hover_fg, active_bg, use_shadow) =
+            if self.selected && matches!(self.variant, UiButtonVariant::Ghost | UiButtonVariant::Subtle)
+            {
+                let accent_fg = theme::accent_text(cx);
+                let sel_bg = t.primary.opacity(if is_dark { 0.22 } else { 0.13 });
+                let sel_bd = t.primary.opacity(if is_dark { 0.36 } else { 0.24 });
+                let sel_hover = t.primary.opacity(if is_dark { 0.28 } else { 0.18 });
+                let sel_active = t.primary.opacity(if is_dark { 0.34 } else { 0.24 });
+                (
+                    sel_bg, sel_bd, accent_fg, sel_hover, sel_bd, accent_fg, sel_active, false,
+                )
+            } else {
+                match self.variant {
+                    UiButtonVariant::Primary => (
+                        t.primary,
+                        t.primary,
+                        t.primary_foreground,
+                        t.primary_hover,
+                        t.primary_hover,
+                        t.primary_foreground,
+                        t.primary_active,
+                        !is_dark,
+                    ),
+                    UiButtonVariant::Secondary => {
+                        if is_dark {
+                            (
+                                gpui::white().opacity(0.095),
+                                gpui::white().opacity(0.13),
+                                t.foreground,
+                                gpui::white().opacity(0.145),
+                                gpui::white().opacity(0.18),
+                                t.foreground,
+                                gpui::white().opacity(0.20),
+                                false,
+                            )
+                        } else {
+                            let base = theme::raised_fill(cx);
+                            (
+                                base,
+                                gpui::black().opacity(0.11),
+                                t.foreground,
+                                base.blend(t.foreground.opacity(0.04)),
+                                gpui::black().opacity(0.16),
+                                t.foreground,
+                                base.blend(t.foreground.opacity(0.09)),
+                                true,
+                            )
+                        }
+                    }
+                    UiButtonVariant::Subtle => {
+                        if is_dark {
+                            (
+                                gpui::white().opacity(0.055),
+                                gpui::white().opacity(0.085),
+                                t.foreground.opacity(0.92),
+                                gpui::white().opacity(0.105),
+                                gpui::white().opacity(0.14),
+                                t.foreground,
+                                gpui::white().opacity(0.155),
+                                false,
+                            )
+                        } else {
+                            (
+                                t.foreground.opacity(0.05),
+                                t.foreground.opacity(0.09),
+                                t.foreground,
+                                t.foreground.opacity(0.09),
+                                t.foreground.opacity(0.14),
+                                t.foreground,
+                                t.foreground.opacity(0.14),
+                                false,
+                            )
+                        }
+                    }
+                    UiButtonVariant::Ghost => (
+                        t.transparent,
+                        t.transparent,
+                        if icon_only {
+                            t.muted_foreground
+                        } else {
+                            t.foreground.opacity(0.88)
+                        },
+                        theme::neutral_hover(cx),
+                        t.transparent,
+                        t.foreground,
+                        t.foreground.opacity(if is_dark { 0.13 } else { 0.10 }),
+                        false,
+                    ),
+                    UiButtonVariant::Danger => (
+                        t.danger,
+                        t.danger,
+                        t.danger_foreground,
+                        t.danger_hover,
+                        t.danger_hover,
+                        t.danger_foreground,
+                        t.danger_active,
+                        !is_dark,
+                    ),
+                    UiButtonVariant::DangerSubtle => {
+                        let dfg = theme::danger_text(cx);
+                        (
+                            t.danger.opacity(if is_dark { 0.14 } else { 0.09 }),
+                            t.danger.opacity(if is_dark { 0.30 } else { 0.24 }),
+                            dfg,
+                            t.danger.opacity(if is_dark { 0.22 } else { 0.15 }),
+                            t.danger.opacity(if is_dark { 0.44 } else { 0.36 }),
+                            dfg,
+                            t.danger.opacity(if is_dark { 0.30 } else { 0.22 }),
+                            false,
+                        )
+                    }
+                    UiButtonVariant::DangerGhost => {
+                        let dfg = theme::danger_text(cx);
+                        (
+                            t.transparent,
+                            t.transparent,
+                            dfg,
+                            t.danger.opacity(if is_dark { 0.15 } else { 0.10 }),
+                            t.transparent,
+                            dfg,
+                            t.danger.opacity(if is_dark { 0.24 } else { 0.17 }),
+                            false,
+                        )
+                    }
+                }
+            };
+
+        let icon_fg = self.icon_color.unwrap_or(fg);
+
+        div()
+            .id(self.id)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(gap))
+            .h(px(height))
+            .when(icon_only, |el| el.w(px(height)))
+            .when(!icon_only, |el| el.px(px(pad_x)))
+            .rounded(px(radius))
+            .border_1()
+            .border_color(border)
+            .bg(bg)
+            .text_size(px(font_size))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(fg)
+            .cursor_pointer()
+            .when(self.in_titlebar, |el| el.occlude())
+            .on_mouse_down(MouseButton::Left, |_, window, cx| {
+                window.prevent_default();
+                cx.stop_propagation();
+            })
+            .when(use_shadow, |el| el.shadow(theme::raised_shadow(cx)))
+            .hover(move |s| s.bg(hover_bg).border_color(hover_border).text_color(hover_fg))
+            .active(move |s| s.bg(active_bg))
+            .when_some(self.icon, |el, icon| {
+                el.child(icon.size(px(icon_px)).text_color(icon_fg))
+            })
+            .when_some(self.label, |el, label| {
+                el.child(div().flex_none().line_height(relative(1.0)).child(label))
+            })
+            .when_some(self.tooltip, |el, tip| {
+                el.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+            })
+            .when_some(self.on_click, |el, on_click| {
+                el.on_click(move |ev, window, cx| on_click(ev, window, cx))
+            })
     }
 }
 

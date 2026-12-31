@@ -3,7 +3,6 @@ use gpui::{
     div, prelude::*, px, AnyElement, Context, Entity, FontWeight, KeyDownEvent, SharedString,
     Subscription, Window,
 };
-use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar};
 use std::path::PathBuf;
@@ -32,12 +31,12 @@ use crate::ui::theme::{
 };
 use crate::ui::widgets::{
     desc_styled_text, render_toast_layer, toast_error, toast_info, toast_success, toast_warning,
-    FocusUnderline, PebrelSwitch, SegmentedControl,
+    FocusUnderline, PebrelSwitch, SegmentedControl, UiButton,
 };
 use crate::ui::kbd_chip;
 
 const SIDEBAR_WIDTH: f32 = 228.0;
-const TITLEBAR_HEIGHT: f32 = 42.0;
+const TITLEBAR_HEIGHT: f32 = 44.0;
 const CONTENT_MAX_WIDTH: f32 = 840.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,7 +478,6 @@ impl ConfigWindow {
         let is_dark = cx.theme().is_dark();
         let pad_y = self.row_pad_y();
         let hover_group = SharedString::from(format!("srow-{}", key));
-        let hover_bg = neutral_hover(cx);
         let mut title_hover = colors.foreground;
         title_hover.l =
             (title_hover.l + if is_dark { 0.035 } else { -0.035 }).clamp(0.0, 1.0);
@@ -488,18 +486,11 @@ impl ConfigWindow {
         let reset_btn = if dirty {
             on_reset.map(|cb| {
                 let id = SharedString::from(format!("sreset-{}", key));
-                Button::new(id)
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .foreground(colors.muted_foreground)
-                            .hover(hover_bg),
-                    )
-                    .size(px(24.0))
-                    .px_0()
-                    .rounded(px(6.0))
-                    .cursor_pointer()
+                UiButton::new(id)
+                    .inline_icon()
+                    .ghost()
                     .tooltip("恢复默认值")
-                    .icon(Icon::new(IconName::Undo2).size(px(12.0)))
+                    .icon(IconName::Undo2)
                     .on_click(cx.listener(move |this, _, window, cx| {
                         cb(this, window, cx);
                     }))
@@ -793,8 +784,8 @@ impl ConfigWindow {
                                 ),
                         )
                         .child(
-                            Button::new("quick-add-ai-btn")
-                                .small()
+                            UiButton::new("quick-add-ai-btn")
+                                .md()
                                 .primary()
                                 .icon(IconName::Plus)
                                 .label("添加 AI 引擎")
@@ -809,7 +800,7 @@ impl ConfigWindow {
                         .flex()
                         .items_center()
                         .flex_wrap()
-                        .gap(px(6.0))
+                        .gap(px(8.0))
                         .child(
                             div()
                                 .text_size(px(TEXT_META))
@@ -817,9 +808,10 @@ impl ConfigWindow {
                                 .child("快速添加免配置引擎："),
                         )
                         .child(
-                            Button::new("add-google-btn")
-                                .xsmall()
-                                .ghost()
+                            UiButton::new("add-google-btn")
+                                .sm()
+                                .subtle()
+                                .icon(IconName::Plus)
                                 .label("谷歌翻译")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.config.update(|c| {
@@ -832,9 +824,10 @@ impl ConfigWindow {
                                 })),
                         )
                         .child(
-                            Button::new("add-bing-btn")
-                                .xsmall()
-                                .ghost()
+                            UiButton::new("add-bing-btn")
+                                .sm()
+                                .subtle()
+                                .icon(IconName::Plus)
                                 .label("必应翻译")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.config.update(|c| {
@@ -847,9 +840,10 @@ impl ConfigWindow {
                                 })),
                         )
                         .child(
-                            Button::new("add-deepl-btn")
-                                .xsmall()
-                                .ghost()
+                            UiButton::new("add-deepl-btn")
+                                .sm()
+                                .subtle()
+                                .icon(IconName::Plus)
                                 .label("DeepL / DeepLX")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.config.update(|c| {
@@ -878,11 +872,11 @@ impl ConfigWindow {
                             .flex()
                             .items_center()
                             .justify_end()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
                             .child(
-                                Button::new("ai-editor-cancel")
-                                    .small()
-                                    .ghost()
+                                UiButton::new("ai-editor-cancel")
+                                    .md()
+                                    .subtle()
                                     .label("取消")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.ai_editor = None;
@@ -890,8 +884,8 @@ impl ConfigWindow {
                                     })),
                             )
                             .child(
-                                Button::new("ai-editor-save")
-                                    .small()
+                                UiButton::new("ai-editor-save")
+                                    .md()
                                     .primary()
                                     .icon(IconName::Check)
                                     .label("保存并启用")
@@ -994,11 +988,11 @@ impl ConfigWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(px(6.0))
                             .when(idx > 0, |el| {
                                 el.child(
-                                    Button::new(SharedString::from(format!("up-{}", svc.id)))
-                                        .xsmall()
+                                    UiButton::new(SharedString::from(format!("up-{}", svc.id)))
+                                        .sm()
                                         .ghost()
                                         .icon(IconName::ArrowUp)
                                         .tooltip("上移优先级")
@@ -1020,8 +1014,8 @@ impl ConfigWindow {
                             })
                             .when(idx + 1 < total, |el| {
                                 el.child(
-                                    Button::new(SharedString::from(format!("down-{}", svc.id)))
-                                        .xsmall()
+                                    UiButton::new(SharedString::from(format!("down-{}", svc.id)))
+                                        .sm()
                                         .ghost()
                                         .icon(IconName::ArrowDown)
                                         .tooltip("下移优先级")
@@ -1043,9 +1037,9 @@ impl ConfigWindow {
                             })
                             .when(is_ai, |el| {
                                 el.child(
-                                    Button::new(SharedString::from(format!("edit-{}", svc.id)))
-                                        .xsmall()
-                                        .ghost()
+                                    UiButton::new(SharedString::from(format!("edit-{}", svc.id)))
+                                        .sm()
+                                        .subtle()
                                         .icon(IconName::Settings2)
                                         .label("配置")
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1065,12 +1059,12 @@ impl ConfigWindow {
                                 let svc_id_ask = svc.id.clone();
                                 if confirming {
                                     el.child(
-                                        Button::new(SharedString::from(format!(
+                                        UiButton::new(SharedString::from(format!(
                                             "del-cancel-{}",
                                             svc.id
                                         )))
-                                        .xsmall()
-                                        .ghost()
+                                        .sm()
+                                        .subtle()
                                         .label("取消")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.confirm_delete_service = None;
@@ -1078,11 +1072,11 @@ impl ConfigWindow {
                                         })),
                                     )
                                     .child(
-                                        Button::new(SharedString::from(format!(
+                                        UiButton::new(SharedString::from(format!(
                                             "del-confirm-{}",
                                             svc.id
                                         )))
-                                        .xsmall()
+                                        .sm()
                                         .danger()
                                         .label("确认删除")
                                         .on_click(cx.listener(move |this, _, window, cx| {
@@ -1100,19 +1094,19 @@ impl ConfigWindow {
                                     )
                                 } else {
                                     el.child(
-                                        Button::new(SharedString::from(format!("del-{}", svc.id)))
-                                            .xsmall()
-                                            .ghost()
-                                            .icon(
-                                                Icon::new(IconName::Delete)
-                                                    .text_color(theme.danger),
-                                            )
-                                            .tooltip("删除此引擎")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.confirm_delete_service =
-                                                    Some(svc_id_ask.clone());
-                                                cx.notify();
-                                            })),
+                                        UiButton::new(SharedString::from(format!(
+                                            "del-{}",
+                                            svc.id
+                                        )))
+                                        .sm()
+                                        .danger_ghost()
+                                        .icon(IconName::Delete)
+                                        .tooltip("删除此引擎")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.confirm_delete_service =
+                                                Some(svc_id_ask.clone());
+                                            cx.notify();
+                                        })),
                                     )
                                 }
                             })
@@ -1349,9 +1343,9 @@ impl ConfigWindow {
                     )
                     .when(cfg.theme_preset != defaults.theme_preset, |el| {
                         el.child(
-                            Button::new("reset-theme-preset")
-                                .xsmall()
-                                .ghost()
+                            UiButton::new("reset-theme-preset")
+                                .sm()
+                                .subtle()
                                 .icon(IconName::Undo2)
                                 .label("恢复默认 Apple")
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -1430,12 +1424,12 @@ impl ConfigWindow {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
-                .w(px(176.0))
-                .child(Input::new(&self.port_input).small())
+                .gap(px(8.0))
+                .w(px(196.0))
+                .child(Input::new(&self.port_input))
                 .child(
-                    Button::new("save-port-btn")
-                        .small()
+                    UiButton::new("save-port-btn")
+                        .md()
                         .primary()
                         .label("保存")
                         .on_click(cx.listener(|this, _, window, cx| {
@@ -1468,8 +1462,9 @@ impl ConfigWindow {
                 .justify_end()
                 .gap(px(8.0))
                 .child(
-                    Button::new("export-snipdo-btn")
-                        .small()
+                    UiButton::new("export-snipdo-btn")
+                        .md()
+                        .secondary()
                         .label("导出 .pbar")
                         .on_click(|_, window, cx| match export_snipdo_plugin() {
                             Ok(path) => {
@@ -1486,8 +1481,8 @@ impl ConfigWindow {
                         }),
                 )
                 .child(
-                    Button::new("install-snipdo-btn")
-                        .small()
+                    UiButton::new("install-snipdo-btn")
+                        .md()
                         .primary()
                         .label("一键安装")
                         .on_click(|_, window, cx| match install_snipdo_plugin() {
@@ -1515,12 +1510,12 @@ impl ConfigWindow {
             div()
                 .flex()
                 .items_center()
-                .gap(px(6.0))
+                .gap(px(8.0))
                 .when(self.confirm_reset_all, |el| {
                     el.child(
-                        Button::new("cancel-restore-defaults")
-                            .small()
-                            .ghost()
+                        UiButton::new("cancel-restore-defaults")
+                            .md()
+                            .subtle()
                             .label("取消")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.confirm_reset_all = false;
@@ -1529,10 +1524,10 @@ impl ConfigWindow {
                     )
                 })
                 .child(
-                    Button::new("settings-restore-defaults")
-                        .small()
+                    UiButton::new("settings-restore-defaults")
+                        .md()
                         .when(self.confirm_reset_all, |b| b.danger())
-                        .when(!self.confirm_reset_all, |b| b.ghost())
+                        .when(!self.confirm_reset_all, |b| b.danger_subtle())
                         .icon(IconName::Undo2)
                         .label(if self.confirm_reset_all {
                             "确认恢复默认"
@@ -1599,8 +1594,9 @@ impl ConfigWindow {
                 this.config.update(|c| c.target_lang = "zh_cn".to_string());
                 cx.notify();
             })),
-            Button::new("cycle-def-target")
-                .small()
+            UiButton::new("cycle-def-target")
+                .md()
+                .secondary()
                 .label(language_display_name(&cfg.target_lang))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let targets: Vec<&str> = SUPPORTED_LANGUAGES
@@ -1629,8 +1625,9 @@ impl ConfigWindow {
                 this.config.update(|c| c.second_lang = "en".to_string());
                 cx.notify();
             })),
-            Button::new("cycle-sec-target")
-                .small()
+            UiButton::new("cycle-sec-target")
+                .md()
+                .secondary()
                 .label(language_display_name(&cfg.second_lang))
                 .on_click(cx.listener(|this, _, _, cx| {
                     let targets: Vec<&str> = SUPPORTED_LANGUAGES
@@ -1868,8 +1865,8 @@ impl ConfigWindow {
             )
             .when(!current.is_empty() && !recording, |el| {
                 el.child(
-                    Button::new(SharedString::from(format!("hk-clr-{:?}", slot)))
-                        .xsmall()
+                    UiButton::new(SharedString::from(format!("hk-clr-{:?}", slot)))
+                        .sm()
                         .ghost()
                         .icon(IconName::Close)
                         .tooltip("清除绑定")
@@ -2001,11 +1998,10 @@ impl ConfigWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(10.0))
                             .child(
                                 div().flex_1().child(
                                     Input::new(&self.history_search_input)
-                                        .small()
                                         .cleanable(true)
                                         .prefix(
                                             Icon::new(IconName::Search)
@@ -2022,9 +2018,9 @@ impl ConfigWindow {
                             )
                             .when(self.confirm_clear_history, |el| {
                                 el.child(
-                                    Button::new("hist-clear-cancel")
-                                        .small()
-                                        .ghost()
+                                    UiButton::new("hist-clear-cancel")
+                                        .md()
+                                        .subtle()
                                         .label("取消")
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.confirm_clear_history = false;
@@ -2033,19 +2029,11 @@ impl ConfigWindow {
                                 )
                             })
                             .child(
-                                Button::new("hist-clear-btn")
-                                    .small()
+                                UiButton::new("hist-clear-btn")
+                                    .md()
                                     .when(self.confirm_clear_history, |b| b.danger())
-                                    .when(!self.confirm_clear_history, |b| b.ghost())
-                                    .icon(
-                                        Icon::new(IconName::Delete).text_color(
-                                            if self.confirm_clear_history {
-                                                theme.danger_foreground
-                                            } else {
-                                                theme.danger
-                                            },
-                                        ),
-                                    )
+                                    .when(!self.confirm_clear_history, |b| b.danger_subtle())
+                                    .icon(IconName::Delete)
                                     .label(if self.confirm_clear_history {
                                         "确认清空"
                                     } else {
@@ -2146,13 +2134,13 @@ impl ConfigWindow {
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(2.0))
+                                            .gap(px(6.0))
                                             .child(
-                                                Button::new(SharedString::from(format!(
+                                                UiButton::new(SharedString::from(format!(
                                                     "hopen-{}",
                                                     rec.id
                                                 )))
-                                                .xsmall()
+                                                .sm()
                                                 .ghost()
                                                 .icon(IconName::Globe)
                                                 .tooltip("在翻译浮窗中重新打开")
@@ -2163,12 +2151,12 @@ impl ConfigWindow {
                                                 }),
                                             )
                                             .child(
-                                                Button::new(SharedString::from(format!(
+                                                UiButton::new(SharedString::from(format!(
                                                     "hcopy-{}",
                                                     rec.id
                                                 )))
-                                                .xsmall()
-                                                .ghost()
+                                                .sm()
+                                                .subtle()
                                                 .icon(IconName::Copy)
                                                 .label("复制")
                                                 .on_click(cx.listener(
@@ -2184,16 +2172,13 @@ impl ConfigWindow {
                                                 )),
                                             )
                                             .child(
-                                                Button::new(SharedString::from(format!(
+                                                UiButton::new(SharedString::from(format!(
                                                     "hdel-{}",
                                                     rec.id
                                                 )))
-                                                .xsmall()
-                                                .ghost()
-                                                .icon(
-                                                    Icon::new(IconName::Delete)
-                                                        .text_color(theme.danger),
-                                                )
+                                                .sm()
+                                                .danger_ghost()
+                                                .icon(IconName::Delete)
                                                 .tooltip("删除此记录")
                                                 .on_click(cx.listener(
                                                     move |this, _, window, cx| {
@@ -2234,7 +2219,7 @@ impl ConfigWindow {
             .p(px(16.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .child(
                 div()
                     .text_size(px(TEXT_META))
@@ -2244,16 +2229,17 @@ impl ConfigWindow {
                         cx,
                     )),
             )
-            .child(Input::new(&self.local_backup_path_input).small())
+            .child(Input::new(&self.local_backup_path_input))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
+                    .pt(px(2.0))
                     .child(
-                        Button::new("local-export-btn")
-                            .small()
+                        UiButton::new("local-export-btn")
+                            .md()
                             .primary()
                             .label("一键导出本地备份")
                             .on_click(cx.listener(|this, _, window, cx| {
@@ -2278,8 +2264,9 @@ impl ConfigWindow {
                             })),
                     )
                     .child(
-                        Button::new("local-import-btn")
-                            .small()
+                        UiButton::new("local-import-btn")
+                            .md()
+                            .secondary()
                             .label("从本地备份恢复")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let custom = this
@@ -2330,9 +2317,9 @@ impl ConfigWindow {
                             })),
                     )
                     .child(
-                        Button::new("open-backup-dir-btn")
-                            .small()
-                            .ghost()
+                        UiButton::new("open-backup-dir-btn")
+                            .md()
+                            .subtle()
                             .icon(IconName::FolderOpen)
                             .label("打开目录")
                             .on_click(|_, _, _| {
@@ -2348,12 +2335,12 @@ impl ConfigWindow {
             .p(px(16.0))
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(5.0))
                     .child(
                         div()
                             .text_size(px(TEXT_META))
@@ -2361,18 +2348,18 @@ impl ConfigWindow {
                             .text_color(theme.muted_foreground)
                             .child("WebDAV 目录地址（支持坚果云 / Nextcloud / Alist）"),
                     )
-                    .child(Input::new(&self.webdav_url_input).small()),
+                    .child(Input::new(&self.webdav_url_input)),
             )
             .child(
                 div()
                     .flex()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .child(
                         div()
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(5.0))
                             .child(
                                 div()
                                     .text_size(px(TEXT_META))
@@ -2380,14 +2367,14 @@ impl ConfigWindow {
                                     .text_color(theme.muted_foreground)
                                     .child("用户名"),
                             )
-                            .child(Input::new(&self.webdav_user_input).small()),
+                            .child(Input::new(&self.webdav_user_input)),
                     )
                     .child(
                         div()
                             .flex_1()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(5.0))
                             .child(
                                 div()
                                     .text_size(px(TEXT_META))
@@ -2395,14 +2382,14 @@ impl ConfigWindow {
                                     .text_color(theme.muted_foreground)
                                     .child("应用密码"),
                             )
-                            .child(Input::new(&self.webdav_pass_input).small().mask_toggle()),
+                            .child(Input::new(&self.webdav_pass_input).mask_toggle()),
                     ),
             )
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(4.0))
+                    .gap(px(5.0))
                     .child(
                         div()
                             .text_size(px(TEXT_META))
@@ -2410,19 +2397,19 @@ impl ConfigWindow {
                             .text_color(theme.muted_foreground)
                             .child("远程备份文件名"),
                     )
-                    .child(Input::new(&self.webdav_path_input).small()),
+                    .child(Input::new(&self.webdav_path_input)),
             )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .pt(px(4.0))
                     .child(
-                        Button::new("wd-save-btn")
-                            .small()
-                            .ghost()
+                        UiButton::new("wd-save-btn")
+                            .md()
+                            .subtle()
                             .label("保存配置")
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.save_webdav_config(cx);
@@ -2432,8 +2419,9 @@ impl ConfigWindow {
                             })),
                     )
                     .child(
-                        Button::new("wd-test-btn")
-                            .small()
+                        UiButton::new("wd-test-btn")
+                            .md()
+                            .secondary()
                             .label(if self.backup_busy { "处理中…" } else { "测试连接" })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.backup_busy {
@@ -2466,8 +2454,8 @@ impl ConfigWindow {
                             })),
                     )
                     .child(
-                        Button::new("wd-upload-btn")
-                            .small()
+                        UiButton::new("wd-upload-btn")
+                            .md()
                             .primary()
                             .label("上传到云端")
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -2502,8 +2490,9 @@ impl ConfigWindow {
                             })),
                     )
                     .child(
-                        Button::new("wd-download-btn")
-                            .small()
+                        UiButton::new("wd-download-btn")
+                            .md()
+                            .secondary()
                             .label("从云端恢复")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if this.backup_busy {
@@ -2714,9 +2703,9 @@ impl ConfigWindow {
                 .items_center()
                 .gap(px(6.0))
                 .child(
-                    Button::new("open-cfg-dir-btn")
-                        .small()
-                        .ghost()
+                    UiButton::new("open-cfg-dir-btn")
+                        .md()
+                        .secondary()
                         .icon(IconName::FolderOpen)
                         .label("打开目录")
                         .on_click(move |_, _, _| {
@@ -2938,9 +2927,10 @@ impl Render for ConfigWindow {
                                                     .child("Pot GPUI"),
                                             )
                                             .child(
-                                                Button::new("toggle-sidebar-btn")
-                                                    .xsmall()
+                                                UiButton::new("toggle-sidebar-btn")
+                                                    .sm()
                                                     .ghost()
+                                                    .in_titlebar()
                                                     .icon(if sidebar_visible {
                                                         IconName::PanelLeftClose
                                                     } else {
@@ -2973,9 +2963,10 @@ impl Render for ConfigWindow {
                                                     .child(section_title),
                                             )
                                             .child(
-                                                Button::new("titlebar-open-translate")
-                                                    .xsmall()
+                                                UiButton::new("titlebar-open-translate")
+                                                    .sm()
                                                     .primary()
+                                                    .in_titlebar()
                                                     .icon(IconName::Globe)
                                                     .label("打开翻译浮窗")
                                                     .on_click(|_, _, _| {

@@ -561,6 +561,24 @@ pub fn accent_text(cx: &App) -> Hsla {
     }
 }
 
+/// Accessible destructive foreground color for text/icons on tinted or card surfaces (>= 4.5:1).
+pub fn danger_text(cx: &App) -> Hsla {
+    let active = active_theme(cx);
+    match active.resolved_preset {
+        ThemePreset::AppleLight | ThemePreset::EditorialStone => rgb_hsla([0xc9, 0x2a, 0x22]),
+        ThemePreset::AppleDark | ThemePreset::EditorialInk => rgb_hsla([0xff, 0x69, 0x61]),
+        _ => {
+            let mut c = cx.theme().danger;
+            if active.palette.is_light {
+                c.l = c.l.min(0.44);
+            } else {
+                c.l = c.l.max(0.66);
+            }
+            c
+        }
+    }
+}
+
 /// Apple HIG switch active track color (system green on Apple themes, accent on custom palettes).
 pub fn switch_on_color(cx: &App) -> Hsla {
     let active = active_theme(cx);
