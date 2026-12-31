@@ -1,13 +1,16 @@
 use chrono::{Local, TimeZone};
-use gpui::{div, prelude::*, px, Context, Entity, SharedString, Window};
-use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
-use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Sizable as _};
+use gpui::{
+    div, prelude::*, px, AnyElement, Context, Entity, FontWeight, KeyDownEvent, SharedString,
+    Subscription, Window,
+};
+use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar};
 use std::path::PathBuf;
 
 use crate::config::{
-    AutoCopyMode, ConfigStore, ServiceInstance, ServiceKind, ThemePreference, WebDavConfig,
+    AppConfig, AutoCopyMode, ConfigStore, HotkeyConfig, ServiceInstance, ServiceKind,
+    ThemePreference, ThemePreset, UiDensity, WebDavConfig,
 };
 use crate::event::{emit, AppEvent};
 use crate::services::{language_display_name, SUPPORTED_LANGUAGES};
@@ -16,9 +19,23 @@ use crate::storage::backup::{
     webdav_download_and_restore, webdav_test, webdav_upload,
 };
 use crate::storage::history::{HistoryRecord, HistoryStore};
+use crate::system::hotkey::format_gpui_keystroke;
 use crate::system::{copy_to_clipboard, open_url, runtime};
 use crate::ui::ai_setup_panel::AiSetupPanel;
-use crate::ui::{apply_theme_preference, badge, section_card};
+use crate::ui::theme::{
+    active_theme, apply_selected_surface, apply_theme, faint_ink, neutral_hover, pebrel_card,
+    settings_hairline, settings_surfaces, theme_preview_swatch,
+};
+use crate::ui::widgets::{
+    desc_styled_text, render_toast_layer, toast_error, toast_info, toast_success, toast_warning,
+    FocusUnderline, PebrelSwitch, SegmentedControl,
+};
+use crate::ui::{badge, kbd_chip};
+
+const SIDEBAR_WIDTH: f32 = 228.0;
+const TITLEBAR_HEIGHT: f32 = 42.0;
+const CONTENT_MAX_WIDTH: f32 = 840.0;
+const CTRL_COL_W: f32 = 248.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigTab {
@@ -31,19 +48,88 @@ pub enum ConfigTab {
     About,
 }
 
+impl ConfigTab {
+    const ALL: [Self; 7] = [
+        Self::Services,
+        Self::General,
+        Self::Translate,
+        Self::Hotkeys,
+        Self::History,
+        Self::Backup,
+        Self::About,
+    ];
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Services => "服务与 AI",
+            Self::General => "常规与外观",
+            Self::Translate => "翻译行为",
+            Self::Hotkeys => "全局快捷键",
+            Self::History => "翻译历史",
+            Self::Backup => "备份与同步",
+            Self::About => "关于应用",
+        }
+    }
+
+    const fn group(self) -> &'static str {
+        match self {
+            Self::Services | Self::General => "核心",
+            Self::Translate | Self::Hotkeys => "工作流",
+            Self::History | Self::Backup | Self::About => "数据与系统",
+        }
+    }
+
+    const fn icon(self) -> IconName {
+        match self {
+            Self::Services => IconName::Bot,
+            Self::General => IconName::Palette,
+            Self::Translate => IconName::Globe,
+            Self::Hotkeys => IconName::SquareTerminal,
+            Self::History => IconName::BookOpen,
+            Self::Backup => IconName::Inbox,
+            Self::About => IconName::Info,
+        }
+    }
+
+    const fn search_terms(self) -> &'static str {
+        match self {
+            Self::Services => "服务 ai 引擎 模型 provider api key deepseek openai gemini ollama google bing deepl 硅基流动 智谱 通义 kimi 豆包 groq 翻译接口",
+            Self::General => "常规 外观 主题 theme 浅色 深色 跟随系统 nord warm sand catppuccin breeze mint silver slate glass 密度 compact standard 端口 port 60828 snipdo popclip quicker http",
+            Self::Translate => "翻译 行为 语言 目标语言 第二语言 markdown 渲染 自动复制 copy 换行 pdf 置顶 always on top 失焦 关闭 鼠标 跟随 enter 回车",
+            Self::Hotkeys => "全局 快捷键 热键 hotkey shortcut keymap 划词 输入 截图 ocr 录制 alt ctrl shift",
+            Self::History => "历史 记录 history sqlite 搜索 译文 原文 清空",
+            Self::Backup => "备份 同步 backup sync 导出 导入 json webdav 坚果云 nextcloud alist 云端 恢复",
+            Self::About => "关于 应用 about version 版本 配置文件 路径 rust gpui pebrel",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HotkeySlot {
+    Selection,
+    Input,
+    Ocr,
+}
+
 pub struct ConfigWindow {
     config: ConfigStore,
     history: HistoryStore,
     active_tab: ConfigTab,
+    search_origin_tab: Option<ConfigTab>,
+    confirm_reset_all: bool,
 
-    // Active AI quick-setup / editor panel (Some when adding or editing an AI service)
+    // Global Pebrel settings search + animated focus underline
+    search_input: Entity<InputState>,
+    search_focus: FocusUnderline,
+
+    // Interactive hotkey capture state
+    recording_hotkey: Option<HotkeySlot>,
+
+    // Active AI quick-setup / editor panel
     ai_editor: Option<Entity<AiSetupPanel>>,
 
-    // General & Hotkey form inputs
+    // Form inputs
     port_input: Entity<InputState>,
-    hk_selection_input: Entity<InputState>,
-    hk_input_input: Entity<InputState>,
-    hk_ocr_input: Entity<InputState>,
     history_search_input: Entity<InputState>,
 
     // Backup & WebDAV form inputs
@@ -56,7 +142,7 @@ pub struct ConfigWindow {
     backup_status: Option<(String, bool)>,
 
     history_items: Vec<HistoryRecord>,
-    notice: Option<String>,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl ConfigWindow {
@@ -67,28 +153,17 @@ impl ConfigWindow {
         cx: &mut Context<Self>,
     ) -> Self {
         let cfg = config.get();
+
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("搜索设置…")
+        });
         let port_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("60828")
                 .default_value(cfg.server_port.to_string())
         });
-        let hk_selection_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Alt+D")
-                .default_value(cfg.hotkeys.selection_translate.clone())
-        });
-        let hk_input_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Alt+A")
-                .default_value(cfg.hotkeys.input_translate.clone())
-        });
-        let hk_ocr_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Alt+S")
-                .default_value(cfg.hotkeys.ocr_translate.clone())
-        });
         let history_search_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索原文或译文…")
+            InputState::new(window, cx).placeholder("实时搜索原文或译文…")
         });
 
         let local_backup_path_input = cx.new(|cx| {
@@ -117,17 +192,58 @@ impl ConfigWindow {
                 .default_value(cfg.webdav.remote_path.clone())
         });
 
-        let history_items = history.list_recent("", 50);
+        let search_sub = cx.subscribe_in(
+            &search_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| match event {
+                InputEvent::Focus => {
+                    this.search_focus.set_focused(true);
+                    this.recording_hotkey = None;
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    this.search_focus.set_focused(false);
+                    cx.notify();
+                }
+                InputEvent::Change => {
+                    this.update_settings_search(cx);
+                }
+                _ => {}
+            },
+        );
+
+        let hist_sub = cx.subscribe_in(
+            &history_search_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                    this.reload_history(cx);
+                    cx.notify();
+                }
+            },
+        );
+
+        let cfg_for_appearance = config.clone();
+        let appearance_sub = window.observe_window_appearance(move |window, cx| {
+            let current = cfg_for_appearance.get();
+            if current.theme == ThemePreference::System {
+                apply_theme(current.theme, current.theme_preset, Some(window), cx);
+            }
+        });
+
+        let history_items = history.list_recent("", 60);
 
         Self {
             config,
             history,
             active_tab: ConfigTab::Services,
+            search_origin_tab: None,
+            confirm_reset_all: false,
+            search_input,
+            search_focus: FocusUnderline::default(),
+            recording_hotkey: None,
             ai_editor: None,
             port_input,
-            hk_selection_input,
-            hk_input_input,
-            hk_ocr_input,
             history_search_input,
             local_backup_path_input,
             webdav_url_input,
@@ -137,7 +253,30 @@ impl ConfigWindow {
             backup_busy: false,
             backup_status: None,
             history_items,
-            notice: None,
+            _subscriptions: vec![search_sub, hist_sub, appearance_sub],
+        }
+    }
+
+    fn update_settings_search(&mut self, cx: &mut Context<Self>) {
+        let query = self.search_input.read(cx).value().trim().to_string();
+        if !query.is_empty() {
+            let _ = self.search_origin_tab.get_or_insert(self.active_tab);
+            let matched = matching_tabs(&query);
+            if let Some(&first) = matched.first() {
+                if !matched.contains(&self.active_tab) {
+                    self.active_tab = first;
+                }
+            }
+        } else if let Some(origin) = self.search_origin_tab.take() {
+            self.active_tab = origin;
+        }
+        cx.notify();
+    }
+
+    fn row_pad_y(&self) -> f32 {
+        match self.config.get().density {
+            UiDensity::Compact => 9.0,
+            UiDensity::Standard => 12.5,
         }
     }
 
@@ -173,171 +312,486 @@ impl ConfigWindow {
         cx.notify();
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(slot) = self.recording_hotkey else {
+            return;
+        };
+        cx.stop_propagation();
+
+        if event.keystroke.key == "escape" {
+            self.recording_hotkey = None;
+            toast_info(window, cx, "已取消快捷键录制");
+            cx.notify();
+            return;
+        }
+
+        if let Some(formatted) = format_gpui_keystroke(&event.keystroke) {
+            let formatted_copy = formatted.clone();
+            self.config.update(|c| match slot {
+                HotkeySlot::Selection => c.hotkeys.selection_translate = formatted_copy,
+                HotkeySlot::Input => c.hotkeys.input_translate = formatted_copy,
+                HotkeySlot::Ocr => c.hotkeys.ocr_translate = formatted_copy,
+            });
+            self.recording_hotkey = None;
+            toast_success(
+                window,
+                cx,
+                format!("快捷键已更新为 {}（已即时生效）", formatted),
+            );
+            cx.notify();
+        }
+    }
+
+    // ── Pebrel Design Primitives ──────────────────────────────────────────────
+
+    /// Pebrel settings group: muted-semibold title outside above an elevated card,
+    /// with 16px-inset hairline dividers between rows.
+    fn card_group(
+        &self,
+        title: &'static str,
+        rows: Vec<AnyElement>,
+        cx: &Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme();
-        let nav_items = [
-            (ConfigTab::Services, "服务与 AI 配置"),
-            (ConfigTab::General, "常规与外观"),
-            (ConfigTab::Translate, "翻译行为"),
-            (ConfigTab::Hotkeys, "全局快捷键"),
-            (ConfigTab::History, "翻译历史"),
-            (ConfigTab::Backup, "备份与同步"),
-            (ConfigTab::About, "关于应用"),
-        ];
+        let divider = settings_hairline(cx);
+        let title_color = theme.muted_foreground.blend(theme.foreground.opacity(0.45));
+
+        let mut card = pebrel_card(cx);
+        for (ix, row) in rows.into_iter().enumerate() {
+            if ix > 0 {
+                card = card.child(div().h(px(1.0)).mx(px(16.0)).flex_shrink_0().bg(divider));
+            }
+            card = card.child(row);
+        }
 
         div()
-            .w(px(210.0))
-            .h_full()
             .flex()
             .flex_col()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.border)
-            .p(px(12.0))
-            .gap(px(12.0))
-            // Brand Header
+            .w_full()
+            .child(
+                div()
+                    .pl(px(4.0))
+                    .pb(px(8.0))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(title_color)
+                    .child(title),
+            )
+            .child(card)
+            .into_any_element()
+    }
+
+    /// Pebrel setting row: label + optional inline `Undo2` reset button (when `dirty`) +
+    /// backtick-aware description on the left; right-aligned control column on the right.
+    fn setting_row(
+        &self,
+        key: &'static str,
+        label: &'static str,
+        desc: &'static str,
+        dirty: bool,
+        on_reset: Option<Box<dyn Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static>>,
+        control: impl IntoElement,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let colors = cx.theme().colors;
+        let is_dark = cx.theme().is_dark();
+        let pad_y = self.row_pad_y();
+        let hover_group = SharedString::from(format!("srow-{}", key));
+        let hover_bg = neutral_hover(cx);
+        let mut title_hover = colors.foreground;
+        title_hover.l =
+            (title_hover.l + if is_dark { 0.035 } else { -0.035 }).clamp(0.0, 1.0);
+        let detail_hover = colors.muted_foreground.blend(colors.foreground.opacity(0.18));
+
+        let reset_btn = if dirty {
+            on_reset.map(|cb| {
+                let id = SharedString::from(format!("sreset-{}", key));
+                Button::new(id)
+                    .custom(
+                        ButtonCustomVariant::new(cx)
+                            .foreground(colors.muted_foreground)
+                            .hover(hover_bg),
+                    )
+                    .size(px(24.0))
+                    .px_0()
+                    .rounded(px(6.0))
+                    .cursor_pointer()
+                    .tooltip("恢复默认值")
+                    .icon(Icon::new(IconName::Undo2).size(px(12.0)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cb(this, window, cx);
+                    }))
+                    .into_any_element()
+            })
+        } else {
+            None
+        };
+
+        let left_col = div()
+            .flex_1()
+            .min_w(px(180.0))
+            .flex()
+            .flex_col()
+            .gap(px(3.5))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .px(px(6.0))
-                    .py(px(6.0))
+                    .gap(px(6.0))
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .child(div().text_base().child("Pot GPUI"))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child("Rust · GPU Native"),
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::NORMAL)
+                            .text_color(colors.foreground)
+                            .group_hover(hover_group.clone(), move |s| s.text_color(title_hover))
+                            .child(label),
+                    )
+                    .children(reset_btn),
+            )
+            .when(!desc.is_empty(), |el| {
+                el.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(colors.muted_foreground)
+                        .group_hover(hover_group.clone(), move |s| s.text_color(detail_hover))
+                        .child(desc_styled_text(desc, cx)),
+                )
+            });
+
+        div()
+            .id(SharedString::from(format!("srow-box-{}", key)))
+            .group(hover_group)
+            .w_full()
+            .px(px(16.0))
+            .py(px(pad_y))
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .gap(px(14.0))
+            .child(left_col)
+            .child(
+                div()
+                    .min_w(px(CTRL_COL_W))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(control),
+            )
+            .into_any_element()
+    }
+
+    // ── Sidebar (Pebrel nav_view + search_header) ─────────────────────────────
+
+    fn render_sidebar(&self, sidebar_bg: gpui::Hsla, cx: &Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let faint = faint_ink(cx);
+        let hover_bg = neutral_hover(cx);
+        let hairline = settings_hairline(cx);
+
+        let query = self.search_input.read(cx).value().trim().to_string();
+        let searching = !query.is_empty();
+        let visible_tabs = matching_tabs(&query);
+
+        let mut nav_list = div()
+            .id("settings-nav-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap(px(2.0));
+
+        if visible_tabs.is_empty() {
+            nav_list = nav_list.child(
+                div()
+                    .px(px(12.0))
+                    .py(px(20.0))
+                    .text_xs()
+                    .text_color(faint)
+                    .child("未找到匹配的设置项"),
+            );
+        } else {
+            let mut prev_group: Option<&'static str> = None;
+            for tab in visible_tabs {
+                if !searching {
+                    let grp = tab.group();
+                    if prev_group != Some(grp) {
+                        nav_list = nav_list.child(
+                            div()
+                                .px(px(12.0))
+                                .pt(px(if prev_group.is_some() { 14.0 } else { 4.0 }))
+                                .pb(px(4.0))
+                                .text_size(px(11.0))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(faint)
+                                .child(grp),
+                        );
+                        prev_group = Some(grp);
+                    }
+                }
+
+                let active = self.active_tab == tab;
+                let fg = colors.foreground;
+                nav_list = nav_list.child(
+                    div()
+                        .id(SharedString::from(format!("nav-{:?}", tab)))
+                        .h(px(34.0))
+                        .px(px(10.0))
+                        .rounded(px(7.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .cursor_pointer()
+                        .text_size(px(13.5))
+                        .font_weight(FontWeight::NORMAL)
+                        .when(active, |el| {
+                            apply_selected_surface(el, false, cx).text_color(fg)
+                        })
+                        .when(!active, |el| {
+                            el.text_color(colors.muted_foreground)
+                                .hover(move |s| s.bg(hover_bg).text_color(fg))
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.active_tab = tab;
+                            this.recording_hotkey = None;
+                            this.confirm_reset_all = false;
+                            if tab == ConfigTab::History {
+                                this.reload_history(cx);
+                            }
+                            cx.notify();
+                        }))
+                        .child(
+                            Icon::new(tab.icon())
+                                .size(px(15.0))
+                                .text_color(if active {
+                                    colors.primary
+                                } else {
+                                    colors.muted_foreground
+                                }),
+                        )
+                        .child(tab.label()),
+                );
+            }
+        }
+
+        div()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(sidebar_bg)
+            .px(px(10.0))
+            .pt(px(8.0))
+            .pb(px(10.0))
+            .gap(px(8.0))
+            // Frameless Pebrel Search Header with Animated Focus Underline
+            .child(
+                div()
+                    .relative()
+                    .mx(px(2.0))
+                    .mb(px(4.0))
+                    .pb(px(2.0))
+                    .child(
+                        Input::new(&self.search_input)
+                            .appearance(false)
+                            .focus_bordered(false)
+                            .small()
+                            .cleanable(true)
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .size(px(14.0))
+                                    .text_color(colors.muted_foreground),
                             ),
                     )
-                    .child(badge("v0.1", true, cx)),
+                    .child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .w_full()
+                            .h(px(1.0))
+                            .bg(hairline),
+                    )
+                    .child(self.search_focus.render_line(colors.primary)),
             )
-            // Navigation
+            // Scrollable Navigation Groups
+            .child(nav_list)
+            // Bottom Action Footer
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(4.0))
-                    .flex_1()
-                    .children(nav_items.into_iter().map(|(tab, label)| {
-                        let active = self.active_tab == tab;
-                        div()
-                            .id(SharedString::from(format!("nav-{:?}", tab)))
-                            .cursor_pointer()
-                            .px(px(10.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .bg(if active {
-                                theme.primary.opacity(0.13)
+                    .pt(px(8.0))
+                    .border_t_1()
+                    .border_color(hairline)
+                    .child(
+                        Button::new("sidebar-open-translate")
+                            .small()
+                            .primary()
+                            .icon(IconName::Globe)
+                            .label("打开翻译浮窗")
+                            .on_click(|_, _, _| emit(AppEvent::InputTranslate)),
+                    )
+                    .child(
+                        Button::new("sidebar-restore-defaults")
+                            .small()
+                            .when(self.confirm_reset_all, |b| b.danger())
+                            .when(!self.confirm_reset_all, |b| b.ghost())
+                            .icon(IconName::Undo2)
+                            .label(if self.confirm_reset_all {
+                                "再次点击确认重置"
                             } else {
-                                gpui::transparent_black()
+                                "恢复默认设置"
                             })
-                            .text_sm()
-                            .text_color(if active {
-                                theme.primary
-                            } else {
-                                theme.foreground
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.active_tab = tab;
-                                if tab == ConfigTab::History {
-                                    this.reload_history(cx);
+                            .tooltip("恢复外观、翻译行为与快捷键默认配置（保留 AI 服务与 WebDAV 凭据）")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                if !this.confirm_reset_all {
+                                    this.confirm_reset_all = true;
+                                    toast_warning(
+                                        window,
+                                        cx,
+                                        "再次点击将恢复默认偏好（保留 AI 凭据与历史）",
+                                    );
+                                    cx.notify();
+                                    return;
                                 }
+                                this.confirm_reset_all = false;
+                                this.config.update(|c| {
+                                    c.reset_preferences_preserving_credentials();
+                                });
+                                let cfg = this.config.get();
+                                this.port_input.update(cx, |s, cx| {
+                                    s.set_value(cfg.server_port.to_string(), window, cx);
+                                });
+                                apply_theme(cfg.theme, cfg.theme_preset, Some(window), cx);
+                                toast_success(window, cx, "已恢复默认偏好设置");
                                 cx.notify();
-                            }))
-                            .child(label)
-                    })),
-            )
-            // Quick launch Translate Popup
-            .child(
-                Button::new("sidebar-open-translate")
-                    .small()
-                    .primary()
-                    .label("打开翻译浮窗")
-                    .on_click(|_, _, _| emit(AppEvent::InputTranslate)),
+                            })),
+                    ),
             )
     }
 
-    fn render_services_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    // ── Tab 1: Services & AI ──────────────────────────────────────────────────
+
+    fn render_services_tab(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let hairline = settings_hairline(cx);
         let cfg = self.config.get();
 
-        let mut root = div().flex().flex_col().gap(px(12.0));
+        let mut root = div().flex().flex_col().gap(px(18.0));
 
-        // Action Bar
+        // Quick Add Toolbar Card
         root = root.child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .flex_wrap()
-                .gap(px(8.0))
+            pebrel_card(cx)
+                .px(px(16.0))
+                .py(px(12.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
+                        .justify_between()
+                        .flex_wrap()
                         .gap(px(8.0))
                         .child(
-                            Button::new("quick-add-ai-btn")
-                                .small()
-                                .primary()
-                                .label("⚡ 快速添加 AI")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.open_ai_editor(None, window, cx);
-                                })),
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child("添加翻译引擎"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child("多个已启用引擎将在浮窗中并发流式对照输出"),
+                                ),
                         )
                         .child(
-                            Button::new("add-google-btn")
-                                .small()
-                                .label("+ 谷歌翻译")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.config.update(|c| {
-                                        c.services
-                                            .push(ServiceInstance::new_builtin(ServiceKind::GoogleFree));
-                                    });
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("add-bing-btn")
-                                .small()
-                                .label("+ 必应翻译")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.config.update(|c| {
-                                        c.services
-                                            .push(ServiceInstance::new_builtin(ServiceKind::BingFree));
-                                    });
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("add-deepl-btn")
-                                .small()
-                                .label("+ DeepL")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.config.update(|c| {
-                                        c.services
-                                            .push(ServiceInstance::new_builtin(ServiceKind::DeepL));
-                                    });
-                                    cx.notify();
-                                })),
+                            div()
+                                .flex()
+                                .items_center()
+                                .flex_wrap()
+                                .gap(px(6.0))
+                                .child(
+                                    Button::new("quick-add-ai-btn")
+                                        .small()
+                                        .primary()
+                                        .icon(IconName::Plus)
+                                        .label("添加 AI 引擎")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.open_ai_editor(None, window, cx);
+                                        })),
+                                )
+                                .child(
+                                    Button::new("add-google-btn")
+                                        .small()
+                                        .ghost()
+                                        .label("+ 谷歌")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.config.update(|c| {
+                                                c.services.push(ServiceInstance::new_builtin(
+                                                    ServiceKind::GoogleFree,
+                                                ));
+                                            });
+                                            toast_success(window, cx, "已添加谷歌翻译");
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("add-bing-btn")
+                                        .small()
+                                        .ghost()
+                                        .label("+ 必应")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.config.update(|c| {
+                                                c.services.push(ServiceInstance::new_builtin(
+                                                    ServiceKind::BingFree,
+                                                ));
+                                            });
+                                            toast_success(window, cx, "已添加必应翻译");
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("add-deepl-btn")
+                                        .small()
+                                        .ghost()
+                                        .label("+ DeepL")
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.config.update(|c| {
+                                                c.services.push(ServiceInstance::new_builtin(
+                                                    ServiceKind::DeepL,
+                                                ));
+                                            });
+                                            toast_success(window, cx, "已添加 DeepL / DeepLX");
+                                            cx.notify();
+                                        })),
+                                ),
                         ),
                 ),
         );
 
-        // Inline AI Quick Setup / Editor Card when active
+        // Inline AI Quick Setup / Editor Panel
         if let Some(editor) = &self.ai_editor {
             let editor_for_save = editor.clone();
             root = root.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .child(editor.clone())
                     .child(
                         div()
@@ -359,13 +813,14 @@ impl ConfigWindow {
                                 Button::new("ai-editor-save")
                                     .small()
                                     .primary()
+                                    .icon(IconName::Check)
                                     .label("保存并启用")
-                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                    .on_click(cx.listener(move |this, _, window, cx| {
                                         editor_for_save.update(cx, |panel, cx| {
                                             panel.save_current(cx);
                                         });
                                         this.ai_editor = None;
-                                        this.notice = Some("AI 服务已保存并启用".to_string());
+                                        toast_success(window, cx, "AI 服务已保存并启用");
                                         cx.notify();
                                     })),
                             ),
@@ -373,541 +828,932 @@ impl ConfigWindow {
             );
         }
 
-        // Service Instance List
+        // Configured Service Rows inside a single Pebrel Group Card
         let total = cfg.services.len();
-        root = root.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .children(cfg.services.into_iter().enumerate().map(|(idx, svc)| {
-                    let svc_id = svc.id.clone();
-                    let svc_id_del = svc.id.clone();
-                    let svc_id_up = svc.id.clone();
-                    let svc_for_edit = svc.clone();
-                    let is_ai = svc.kind.is_ai();
+        let pad_y = self.row_pad_y();
+        let rows: Vec<AnyElement> = cfg
+            .services
+            .into_iter()
+            .enumerate()
+            .map(|(idx, svc)| {
+                let svc_id = svc.id.clone();
+                let svc_id_del = svc.id.clone();
+                let svc_id_up = svc.id.clone();
+                let svc_name_del = svc.name.clone();
+                let svc_for_edit = svc.clone();
+                let is_ai = svc.kind.is_ai();
 
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .px(px(14.0))
-                        .py(px(10.0))
-                        .rounded(px(10.0))
-                        .bg(theme.background)
-                        .border_1()
-                        .border_color(theme.border)
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(3.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .gap(px(8.0))
-                                        .child(div().text_sm().child(svc.name.clone()))
-                                        .when(is_ai, |el| el.child(badge("AI", true, cx)))
-                                        .when(!svc.model.is_empty(), |el| {
-                                            el.child(badge(svc.model.clone(), false, cx))
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(if svc.endpoint.is_empty() {
-                                            svc.kind.label().to_string()
-                                        } else {
-                                            svc.endpoint.clone()
-                                        }),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(6.0))
-                                .when(idx > 0, |el| {
-                                    el.child(
-                                        Button::new(SharedString::from(format!("up-{}", svc.id)))
-                                            .small()
-                                            .ghost()
-                                            .label("↑")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.config.update(|c| {
-                                                    if let Some(p) =
-                                                        c.services.iter().position(|s| s.id == svc_id_up)
-                                                    {
-                                                        if p > 0 {
-                                                            c.services.swap(p, p - 1);
-                                                        }
-                                                    }
-                                                });
-                                                cx.notify();
-                                            })),
+                div()
+                    .w_full()
+                    .px(px(16.0))
+                    .py(px(pad_y))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .child(
+                                        div()
+                                            .size(px(7.0))
+                                            .rounded_full()
+                                            .bg(if svc.enabled {
+                                                theme.success
+                                            } else {
+                                                hairline
+                                            }),
                                     )
-                                })
-                                .child(
-                                    Switch::new(SharedString::from(format!("en-{}", svc.id)))
-                                        .checked(svc.enabled)
-                                        .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(if svc.enabled {
+                                                theme.foreground
+                                            } else {
+                                                theme.muted_foreground
+                                            })
+                                            .child(svc.name.clone()),
+                                    )
+                                    .when(is_ai, |el| el.child(badge("AI", true, cx)))
+                                    .when(!svc.model.is_empty(), |el| {
+                                        el.child(badge(svc.model.clone(), false, cx))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(11.5))
+                                    .text_color(theme.muted_foreground)
+                                    .child(if svc.endpoint.is_empty() {
+                                        svc.kind.label().to_string()
+                                    } else {
+                                        svc.endpoint.clone()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(4.0))
+                            .when(idx > 0, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!("up-{}", svc.id)))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::ArrowUp)
+                                        .tooltip("上移优先级")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
                                             this.config.update(|c| {
-                                                if let Some(s) =
-                                                    c.services.iter_mut().find(|s| s.id == svc_id)
+                                                if let Some(p) = c
+                                                    .services
+                                                    .iter()
+                                                    .position(|s| s.id == svc_id_up)
                                                 {
-                                                    s.enabled = *checked;
+                                                    if p > 0 {
+                                                        c.services.swap(p, p - 1);
+                                                    }
                                                 }
                                             });
                                             cx.notify();
                                         })),
                                 )
-                                .when(is_ai, |el| {
-                                    el.child(
-                                        Button::new(SharedString::from(format!("edit-{}", svc.id)))
-                                            .small()
-                                            .ghost()
-                                            .label("配置")
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.open_ai_editor(
-                                                    Some(svc_for_edit.clone()),
-                                                    window,
-                                                    cx,
-                                                );
-                                            })),
-                                    )
-                                })
-                                .when(total > 1, |el| {
-                                    el.child(
-                                        Button::new(SharedString::from(format!("del-{}", svc.id)))
-                                            .small()
-                                            .danger()
-                                            .label("删除")
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.config.update(|c| {
-                                                    c.services.retain(|s| s.id != svc_id_del);
-                                                });
-                                                cx.notify();
-                                            })),
-                                    )
-                                }),
-                        )
-                })),
+                            })
+                            .when(is_ai, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!("edit-{}", svc.id)))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::Settings2)
+                                        .label("配置")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.open_ai_editor(
+                                                Some(svc_for_edit.clone()),
+                                                window,
+                                                cx,
+                                            );
+                                        })),
+                                )
+                            })
+                            .when(total > 1, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!("del-{}", svc.id)))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(
+                                            Icon::new(IconName::Delete).text_color(theme.danger),
+                                        )
+                                        .tooltip("删除此引擎")
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.config.update(|c| {
+                                                c.services.retain(|s| s.id != svc_id_del);
+                                            });
+                                            toast_info(
+                                                window,
+                                                cx,
+                                                format!("已移除「{}」", svc_name_del),
+                                            );
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                PebrelSwitch::new(SharedString::from(format!("en-{}", svc.id)))
+                                    .small()
+                                    .checked(svc.enabled)
+                                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                        this.config.update(|c| {
+                                            if let Some(s) =
+                                                c.services.iter_mut().find(|s| s.id == svc_id)
+                                            {
+                                                s.enabled = *checked;
+                                            }
+                                        });
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+
+        root = root.child(self.card_group("已配置引擎（按并发顺序排列）", rows, cx));
+        root.into_any_element()
+    }
+
+    // ── Tab 2: General & Appearance (Pebrel Visual Theme Picker) ──────────────
+
+    fn render_general_tab(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let cfg = self.config.get();
+        let defaults = AppConfig::default();
+        let resolved_preset = active_theme(cx).resolved_preset;
+        let view = cx.entity().clone();
+        let hover_bg = neutral_hover(cx);
+        let hairline = settings_hairline(cx);
+
+        let mode_idx = match cfg.theme {
+            ThemePreference::System => 0,
+            ThemePreference::Light => 1,
+            ThemePreference::Dark => 2,
+        };
+        let density_idx = match cfg.density {
+            UiDensity::Standard => 0,
+            UiDensity::Compact => 1,
+        };
+
+        let view_mode = view.clone();
+        let mode_row = self.setting_row(
+            "theme-mode",
+            "外观模式",
+            "开启 `跟随系统` 时，将自动在当前主题家族的浅色与深色版本间配对切换。",
+            cfg.theme != defaults.theme,
+            Some(Box::new(|this, window, cx| {
+                this.config.update(|c| c.theme = ThemePreference::System);
+                let c = this.config.get();
+                apply_theme(c.theme, c.theme_preset, Some(window), cx);
+                cx.notify();
+            })),
+            SegmentedControl::new(
+                "pref-theme-mode",
+                ["跟随系统", "浅色", "深色"],
+                mode_idx,
+                move |ix, window, cx| {
+                    let next = match ix {
+                        0 => ThemePreference::System,
+                        1 => ThemePreference::Light,
+                        _ => ThemePreference::Dark,
+                    };
+                    view_mode.update(cx, |this, cx| {
+                        this.config.update(|c| c.theme = next);
+                        let c = this.config.get();
+                        apply_theme(c.theme, c.theme_preset, Some(window), cx);
+                        cx.notify();
+                    });
+                },
+            ),
+            cx,
         );
 
-        root
-    }
+        let view_density = view.clone();
+        let density_row = self.setting_row(
+            "ui-density",
+            "界面密度",
+            "紧凑模式收紧设置行留白，同时保留完整字号与点击命中区域。",
+            cfg.density != defaults.density,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.density = UiDensity::Standard);
+                cx.notify();
+            })),
+            SegmentedControl::new(
+                "pref-ui-density",
+                ["标准", "紧凑"],
+                density_idx,
+                move |ix, _, cx| {
+                    let next = if ix == 0 {
+                        UiDensity::Standard
+                    } else {
+                        UiDensity::Compact
+                    };
+                    view_density.update(cx, |this, cx| {
+                        this.config.update(|c| c.density = next);
+                        cx.notify();
+                    });
+                },
+            ),
+            cx,
+        );
 
-    fn render_general_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let cfg = self.config.get();
-
-        div()
+        // 12-Theme Miniature Visual Picker Card Grid (Pebrel theme_picker.rs)
+        let theme_grid_row = div()
+            .w_full()
+            .p(px(16.0))
             .flex()
             .flex_col()
             .gap(px(12.0))
-            .child(
-                section_card(cx)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_sm().child("应用主题"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .children([
-                                        (ThemePreference::System, "跟随系统"),
-                                        (ThemePreference::Light, "浅色"),
-                                        (ThemePreference::Dark, "深色"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(pref, label)| {
-                                        let active = cfg.theme == pref;
-                                        Button::new(SharedString::from(format!("theme-{:?}", pref)))
-                                            .small()
-                                            .when(active, |b| b.primary())
-                                            .when(!active, |b| b.ghost())
-                                            .label(label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.config.update(|c| c.theme = pref);
-                                                apply_theme_preference(pref, cx);
-                                                cx.notify();
-                                            }))
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .child(div().text_sm().child("SnipDo / HTTP 监听端口"))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child("默认 60828，完全兼容 SnipDo / PopClip / Quicker 扩展"),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.0))
-                                    .w(px(170.0))
-                                    .child(Input::new(&self.port_input).small())
-                                    .child(
-                                        Button::new("save-port-btn")
-                                            .small()
-                                            .primary()
-                                            .label("保存")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let raw = this.port_input.read(cx).value().to_string();
-                                                if let Ok(port) = raw.trim().parse::<u16>() {
-                                                    this.config.update(|c| c.server_port = port);
-                                                    this.notice = Some(format!(
-                                                        "端口已保存为 {}（重启生效）",
-                                                        port
-                                                    ));
-                                                    cx.notify();
-                                                }
-                                            })),
-                                    ),
-                            ),
-                    ),
-            )
-    }
-
-    fn render_translate_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let cfg = self.config.get();
-
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .child(
-                section_card(cx)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_sm().child("默认目标语言"))
-                            .child(
-                                Button::new("cycle-def-target")
-                                    .small()
-                                    .label(language_display_name(&cfg.target_lang))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let targets: Vec<&str> = SUPPORTED_LANGUAGES
-                                            .iter()
-                                            .map(|(c, _)| *c)
-                                            .filter(|c| *c != "auto")
-                                            .collect();
-                                        this.config.update(|c| {
-                                            let idx = targets
-                                                .iter()
-                                                .position(|x| *x == c.target_lang)
-                                                .unwrap_or(0);
-                                            c.target_lang =
-                                                targets[(idx + 1) % targets.len()].to_string();
-                                        });
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(div().text_sm().child("第二目标语言（源语言=目标语言时自动切换）"))
-                            .child(
-                                Button::new("cycle-sec-target")
-                                    .small()
-                                    .label(language_display_name(&cfg.second_lang))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let targets: Vec<&str> = SUPPORTED_LANGUAGES
-                                            .iter()
-                                            .map(|(c, _)| *c)
-                                            .filter(|c| *c != "auto")
-                                            .collect();
-                                        this.config.update(|c| {
-                                            let idx = targets
-                                                .iter()
-                                                .position(|x| *x == c.second_lang)
-                                                .unwrap_or(0);
-                                            c.second_lang =
-                                                targets[(idx + 1) % targets.len()].to_string();
-                                        });
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(div().text_sm().child("自动复制模式"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(4.0))
-                                    .children([
-                                        (AutoCopyMode::Disable, "关闭"),
-                                        (AutoCopyMode::Target, "译文"),
-                                        (AutoCopyMode::Source, "原文"),
-                                        (AutoCopyMode::SourceAndTarget, "双语"),
-                                    ]
-                                    .into_iter()
-                                    .map(|(mode, lbl)| {
-                                        let active = cfg.auto_copy == mode;
-                                        Button::new(SharedString::from(format!("copy-{:?}", mode)))
-                                            .small()
-                                            .when(active, |b| b.primary())
-                                            .when(!active, |b| b.ghost())
-                                            .label(lbl)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.config.update(|c| c.auto_copy = mode);
-                                                cx.notify();
-                                            }))
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(div().text_sm().child("自动删除换行（适合 PDF 论文划词）"))
-                            .child(
-                                Switch::new("sw-delete-newline")
-                                    .checked(cfg.delete_newline)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.config.update(|c| c.delete_newline = *checked);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(div().text_sm().child("记录翻译历史（本地 SQLite）"))
-                            .child(
-                                Switch::new("sw-history")
-                                    .checked(cfg.history_enabled)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.config.update(|c| c.history_enabled = *checked);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(div().text_sm().child("翻译浮窗始终置顶 (Always on Top)"))
-                            .child(
-                                Switch::new("sw-topmost")
-                                    .checked(cfg.always_on_top)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.config.update(|c| c.always_on_top = *checked);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(div().text_sm().child("失去焦点时自动关闭浮窗（未置顶时生效）"))
-                            .child(
-                                Switch::new("sw-close-blur")
-                                    .checked(cfg.close_on_blur)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.config.update(|c| c.close_on_blur = *checked);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(div().text_sm().child("翻译浮窗跟随鼠标位置弹出"))
-                            .child(
-                                Switch::new("sw-follow-mouse")
-                                    .checked(cfg.follow_mouse)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.config.update(|c| c.follow_mouse = *checked);
-                                        cx.notify();
-                                    })),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pt(px(8.0))
-                            .border_t_1()
-                            .border_color(theme.border)
-                            .child(div().text_sm().child("按 Enter 直接翻译（关闭时使用 Ctrl+Enter）"))
-                            .child(
-                                Switch::new("sw-enter-translate")
-                                    .checked(cfg.enter_to_translate)
-                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                        this.config.update(|c| c.enter_to_translate = *checked);
-                                        cx.notify();
-                                    })),
-                            ),
-                    ),
-            )
-    }
-
-    fn render_hotkeys_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div().flex().flex_col().gap(px(12.0)).child(
-            section_card(cx)
-                .child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child("支持格式如 Alt+D / Ctrl+Shift+T / Alt+S，保存后重启应用生效"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(div().text_sm().child("划词翻译"))
-                        .child(div().w(px(200.0)).child(Input::new(&self.hk_selection_input).small())),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(8.0))
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(div().text_sm().child("输入翻译"))
-                        .child(div().w(px(200.0)).child(Input::new(&self.hk_input_input).small())),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .pt(px(8.0))
-                        .border_t_1()
-                        .border_color(theme.border)
-                        .child(div().text_sm().child("截图 OCR 翻译"))
-                        .child(div().w(px(200.0)).child(Input::new(&self.hk_ocr_input).small())),
-                )
-                .child(
-                    div().flex().justify_end().pt(px(6.0)).child(
-                        Button::new("save-hotkeys-btn")
-                            .small()
-                            .primary()
-                            .label("保存快捷键")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let s = this.hk_selection_input.read(cx).value().to_string();
-                                let i = this.hk_input_input.read(cx).value().to_string();
-                                let o = this.hk_ocr_input.read(cx).value().to_string();
-                                this.config.update(|c| {
-                                    c.hotkeys.selection_translate = s.trim().to_string();
-                                    c.hotkeys.input_translate = i.trim().to_string();
-                                    c.hotkeys.ocr_translate = o.trim().to_string();
-                                });
-                                this.notice = Some("快捷键已保存（重启应用生效）".to_string());
-                                cx.notify();
-                            })),
-                    ),
-                ),
-        )
-    }
-
-    fn render_history_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(10.0))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(8.0))
-                    .child(div().flex_1().child(Input::new(&self.history_search_input).small()))
+                    .justify_between()
                     .child(
-                        Button::new("hist-search-btn")
-                            .small()
-                            .label("搜索")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.reload_history(cx);
-                                cx.notify();
-                            })),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(div().text_size(px(13.5)).child("配色主题"))
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!(
+                                        "共 12 套 Pebrel 低饱和精选主题 · 当前生效：{}",
+                                        resolved_preset.label()
+                                    )),
+                            ),
                     )
-                    .child(
-                        Button::new("hist-clear-btn")
-                            .small()
-                            .danger()
-                            .label("清空全部")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let _ = this.history.clear();
-                                this.history_items.clear();
-                                cx.notify();
-                            })),
-                    ),
+                    .when(cfg.theme_preset != defaults.theme_preset, |el| {
+                        el.child(
+                            Button::new("reset-theme-preset")
+                                .xsmall()
+                                .ghost()
+                                .icon(IconName::Undo2)
+                                .label("恢复默认 Nord")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.config.update(|c| {
+                                        c.theme_preset = ThemePreset::Nord;
+                                        c.theme = ThemePreference::System;
+                                    });
+                                    apply_theme(
+                                        ThemePreference::System,
+                                        ThemePreset::Nord,
+                                        Some(window),
+                                        cx,
+                                    );
+                                    toast_info(window, cx, "已恢复默认 Nord 主题家族");
+                                    cx.notify();
+                                })),
+                        )
+                    }),
             )
             .child(
                 div()
                     .flex()
+                    .flex_wrap()
+                    .gap(px(10.0))
+                    .children(ThemePreset::ALL.into_iter().map(|preset| {
+                        let active = resolved_preset == preset;
+                        div()
+                            .id(SharedString::from(format!("theme-card-{:?}", preset)))
+                            .w(px(172.0))
+                            .p(px(7.0))
+                            .rounded(px(10.0))
+                            .cursor_pointer()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .when(active, |el| apply_selected_surface(el, true, cx))
+                            .when(!active, |el| {
+                                el.border_1()
+                                    .border_color(hairline)
+                                    .hover(move |s| s.bg(hover_bg))
+                            })
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                let mode = if preset.is_light() {
+                                    ThemePreference::Light
+                                } else {
+                                    ThemePreference::Dark
+                                };
+                                this.config.update(|c| {
+                                    c.theme_preset = preset;
+                                    c.theme = mode;
+                                });
+                                apply_theme(mode, preset, Some(window), cx);
+                                toast_info(window, cx, format!("已切换主题：{}", preset.label()));
+                                cx.notify();
+                            }))
+                            .child(theme_preview_swatch(preset))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .px(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(if active {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if active {
+                                                theme.foreground
+                                            } else {
+                                                theme.muted_foreground
+                                            })
+                                            .child(preset.short_label()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(3.0))
+                                            .child(
+                                                Icon::new(if preset.is_light() {
+                                                    IconName::Sun
+                                                } else {
+                                                    IconName::Moon
+                                                })
+                                                .size(px(11.0))
+                                                .text_color(if active {
+                                                    theme.primary
+                                                } else {
+                                                    faint_ink(cx)
+                                                }),
+                                            )
+                                            .when(active, |el| {
+                                                el.child(
+                                                    Icon::new(IconName::Check)
+                                                        .size(px(12.0))
+                                                        .text_color(theme.primary),
+                                                )
+                                            }),
+                                    ),
+                            )
+                    })),
+            )
+            .into_any_element();
+
+        // HTTP Server Port Row
+        let port_row = self.setting_row(
+            "server-port",
+            "SnipDo / HTTP 监听端口",
+            "监听 `127.0.0.1:60828`，完全兼容 SnipDo、PopClip 与 Quicker 扩展（修改后重启生效）。",
+            cfg.server_port != defaults.server_port,
+            Some(Box::new(|this, window, cx| {
+                this.config.update(|c| c.server_port = 60828);
+                this.port_input
+                    .update(cx, |s, cx| s.set_value("60828", window, cx));
+                toast_info(window, cx, "已恢复默认端口 60828");
+                cx.notify();
+            })),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .w(px(176.0))
+                .child(Input::new(&self.port_input).small())
+                .child(
+                    Button::new("save-port-btn")
+                        .small()
+                        .primary()
+                        .label("保存")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            let raw = this.port_input.read(cx).value().to_string();
+                            if let Ok(port) = raw.trim().parse::<u16>() {
+                                this.config.update(|c| c.server_port = port);
+                                toast_success(
+                                    window,
+                                    cx,
+                                    format!("端口已保存为 {}（重启生效）", port),
+                                );
+                                cx.notify();
+                            } else {
+                                toast_error(window, cx, "请输入有效的端口号 (1-65535)");
+                            }
+                        })),
+                ),
+            cx,
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(22.0))
+            .child(self.card_group("主题与外观", vec![mode_row, theme_grid_row, density_row], cx))
+            .child(self.card_group("外部扩展与接口", vec![port_row], cx))
+            .into_any_element()
+    }
+
+    // ── Tab 3: Translate Behavior ─────────────────────────────────────────────
+
+    fn render_translate_tab(&self, cx: &Context<Self>) -> AnyElement {
+        let cfg = self.config.get();
+        let defaults = AppConfig::default();
+        let view = cx.entity().clone();
+
+        let copy_idx = match cfg.auto_copy {
+            AutoCopyMode::Disable => 0,
+            AutoCopyMode::Target => 1,
+            AutoCopyMode::Source => 2,
+            AutoCopyMode::SourceAndTarget => 3,
+        };
+
+        let target_row = self.setting_row(
+            "def-target",
+            "默认目标语言",
+            "划词或输入翻译时的首选输出语言，点击按钮循环切换。",
+            cfg.target_lang != defaults.target_lang,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.target_lang = "zh_cn".to_string());
+                cx.notify();
+            })),
+            Button::new("cycle-def-target")
+                .small()
+                .label(language_display_name(&cfg.target_lang))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let targets: Vec<&str> = SUPPORTED_LANGUAGES
+                        .iter()
+                        .map(|(c, _)| *c)
+                        .filter(|c| *c != "auto")
+                        .collect();
+                    this.config.update(|c| {
+                        let idx = targets
+                            .iter()
+                            .position(|x| *x == c.target_lang)
+                            .unwrap_or(0);
+                        c.target_lang = targets[(idx + 1) % targets.len()].to_string();
+                    });
+                    cx.notify();
+                })),
+            cx,
+        );
+
+        let second_row = self.setting_row(
+            "sec-target",
+            "第二目标语言",
+            "当源语言为 `自动检测` 且识别结果等于默认目标语言时，自动切换为此语言。",
+            cfg.second_lang != defaults.second_lang,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.second_lang = "en".to_string());
+                cx.notify();
+            })),
+            Button::new("cycle-sec-target")
+                .small()
+                .label(language_display_name(&cfg.second_lang))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    let targets: Vec<&str> = SUPPORTED_LANGUAGES
+                        .iter()
+                        .map(|(c, _)| *c)
+                        .filter(|c| *c != "auto")
+                        .collect();
+                    this.config.update(|c| {
+                        let idx = targets
+                            .iter()
+                            .position(|x| *x == c.second_lang)
+                            .unwrap_or(0);
+                        c.second_lang = targets[(idx + 1) % targets.len()].to_string();
+                    });
+                    cx.notify();
+                })),
+            cx,
+        );
+
+        let md_row = self.setting_row(
+            "render-md",
+            "原生 Markdown 译文渲染",
+            "在翻译卡片中使用 GPU 原生渲染标题、列表、加粗与代码块，支持拖拽划选文字。",
+            cfg.render_markdown != defaults.render_markdown,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.render_markdown = true);
+                cx.notify();
+            })),
+            PebrelSwitch::new("sw-render-md")
+                .checked(cfg.render_markdown)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.update(|c| c.render_markdown = *checked);
+                    cx.notify();
+                })),
+            cx,
+        );
+
+        let view_copy = view.clone();
+        let autocopy_row = self.setting_row(
+            "auto-copy",
+            "自动复制模式",
+            "首个引擎完成翻译后自动写入系统剪贴板。",
+            cfg.auto_copy != defaults.auto_copy,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.auto_copy = AutoCopyMode::Disable);
+                cx.notify();
+            })),
+            SegmentedControl::new(
+                "pref-auto-copy",
+                ["关闭", "译文", "原文", "双语"],
+                copy_idx,
+                move |ix, _, cx| {
+                    let mode = match ix {
+                        0 => AutoCopyMode::Disable,
+                        1 => AutoCopyMode::Target,
+                        2 => AutoCopyMode::Source,
+                        _ => AutoCopyMode::SourceAndTarget,
+                    };
+                    view_copy.update(cx, |this, cx| {
+                        this.config.update(|c| c.auto_copy = mode);
+                        cx.notify();
+                    });
+                },
+            )
+            .compact(),
+            cx,
+        );
+
+        let newline_row = self.setting_row(
+            "del-newline",
+            "自动删除换行",
+            "抓取划词文本时自动合并折行与 `-` 连字符，适合阅读 PDF 学术论文。",
+            cfg.delete_newline != defaults.delete_newline,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.delete_newline = false);
+                cx.notify();
+            })),
+            PebrelSwitch::new("sw-delete-newline")
+                .checked(cfg.delete_newline)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.update(|c| c.delete_newline = *checked);
+                    cx.notify();
+                })),
+            cx,
+        );
+
+        let history_row = self.setting_row(
+            "save-history",
+            "记录翻译历史",
+            "将每次翻译结果保存到本地 `SQLite` 数据库，支持全文检索与云端同步。",
+            cfg.history_enabled != defaults.history_enabled,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.history_enabled = true);
+                cx.notify();
+            })),
+            PebrelSwitch::new("sw-history")
+                .checked(cfg.history_enabled)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.update(|c| c.history_enabled = *checked);
+                    cx.notify();
+                })),
+            cx,
+        );
+
+        let topmost_row = self.setting_row(
+            "topmost",
+            "翻译浮窗始终置顶",
+            "新打开的翻译浮窗默认锁定在最前层，也可以在浮窗标题栏临时切换。",
+            cfg.always_on_top != defaults.always_on_top,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.always_on_top = false);
+                cx.notify();
+            })),
+            PebrelSwitch::new("sw-topmost")
+                .checked(cfg.always_on_top)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.update(|c| c.always_on_top = *checked);
+                    cx.notify();
+                })),
+            cx,
+        );
+
+        let blur_row = self.setting_row(
+            "close-blur",
+            "失去焦点时自动关闭浮窗",
+            "未置顶状态下点击其他窗口时自动隐藏浮窗；随时可按 `Esc` 手动关闭。",
+            cfg.close_on_blur != defaults.close_on_blur,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.close_on_blur = true);
+                cx.notify();
+            })),
+            PebrelSwitch::new("sw-close-blur")
+                .checked(cfg.close_on_blur)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.update(|c| c.close_on_blur = *checked);
+                    cx.notify();
+                })),
+            cx,
+        );
+
+        let mouse_row = self.setting_row(
+            "follow-mouse",
+            "浮窗跟随鼠标位置弹出",
+            "开启后在光标附近弹出浮窗，关闭则始终居中显示。",
+            cfg.follow_mouse != defaults.follow_mouse,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.follow_mouse = true);
+                cx.notify();
+            })),
+            PebrelSwitch::new("sw-follow-mouse")
+                .checked(cfg.follow_mouse)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.update(|c| c.follow_mouse = *checked);
+                    cx.notify();
+                })),
+            cx,
+        );
+
+        let enter_row = self.setting_row(
+            "enter-translate",
+            "按 Enter 直接翻译",
+            "开启后在原文框按 `Enter` 立即翻译；关闭时按 `Ctrl+Enter` 触发翻译。",
+            cfg.enter_to_translate != defaults.enter_to_translate,
+            Some(Box::new(|this, _, cx| {
+                this.config.update(|c| c.enter_to_translate = false);
+                cx.notify();
+            })),
+            PebrelSwitch::new("sw-enter-translate")
+                .checked(cfg.enter_to_translate)
+                .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                    this.config.update(|c| c.enter_to_translate = *checked);
+                    cx.notify();
+                })),
+            cx,
+        );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(22.0))
+            .child(self.card_group(
+                "语言与展示",
+                vec![target_row, second_row, md_row, autocopy_row],
+                cx,
+            ))
+            .child(self.card_group(
+                "浮窗与交互",
+                vec![
+                    newline_row,
+                    history_row,
+                    topmost_row,
+                    blur_row,
+                    mouse_row,
+                    enter_row,
+                ],
+                cx,
+            ))
+            .into_any_element()
+    }
+
+    // ── Tab 4: Global Hotkeys (Pebrel Interactive Recorder + Hot-Reload) ──────
+
+    fn render_hotkey_recorder_control(
+        &self,
+        slot: HotkeySlot,
+        current: &str,
+        cx: &Context<Self>,
+    ) -> AnyElement {
+        let recording = self.recording_hotkey == Some(slot);
+        let label = if recording {
+            "按下组合键… (Esc 取消)".to_string()
+        } else if current.is_empty() {
+            "未绑定 · 点击录制".to_string()
+        } else {
+            current.to_string()
+        };
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .id(SharedString::from(format!("hk-cap-{:?}", slot)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.recording_hotkey = if this.recording_hotkey == Some(slot) {
+                            None
+                        } else {
+                            Some(slot)
+                        };
+                        cx.notify();
+                    }))
+                    .child(kbd_chip(label, recording, cx)),
+            )
+            .when(!current.is_empty() && !recording, |el| {
+                el.child(
+                    Button::new(SharedString::from(format!("hk-clr-{:?}", slot)))
+                        .xsmall()
+                        .ghost()
+                        .icon(IconName::Close)
+                        .tooltip("清除绑定")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.config.update(|c| match slot {
+                                HotkeySlot::Selection => c.hotkeys.selection_translate.clear(),
+                                HotkeySlot::Input => c.hotkeys.input_translate.clear(),
+                                HotkeySlot::Ocr => c.hotkeys.ocr_translate.clear(),
+                            });
+                            toast_info(window, cx, "已解除该快捷键绑定（即时生效）");
+                            cx.notify();
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+
+    fn render_hotkeys_tab(&self, cx: &Context<Self>) -> AnyElement {
+        let cfg = self.config.get();
+        let def_hk = HotkeyConfig::default();
+
+        let sel_ctrl =
+            self.render_hotkey_recorder_control(HotkeySlot::Selection, &cfg.hotkeys.selection_translate, cx);
+        let sel_row = self.setting_row(
+            "hk-selection",
+            "划词翻译",
+            "抓取任意应用当前选中的文本并弹出浮窗，默认 `Alt+D`。",
+            cfg.hotkeys.selection_translate != def_hk.selection_translate,
+            Some(Box::new(|this, window, cx| {
+                let d = HotkeyConfig::default().selection_translate;
+                this.config.update(|c| c.hotkeys.selection_translate = d.clone());
+                toast_success(window, cx, format!("已恢复默认划词快捷键 {}", d));
+                cx.notify();
+            })),
+            sel_ctrl,
+            cx,
+        );
+
+        let inp_ctrl =
+            self.render_hotkey_recorder_control(HotkeySlot::Input, &cfg.hotkeys.input_translate, cx);
+        let inp_row = self.setting_row(
+            "hk-input",
+            "输入翻译",
+            "快速呼出空白翻译浮窗准备输入文本，默认 `Alt+A`。",
+            cfg.hotkeys.input_translate != def_hk.input_translate,
+            Some(Box::new(|this, window, cx| {
+                let d = HotkeyConfig::default().input_translate;
+                this.config.update(|c| c.hotkeys.input_translate = d.clone());
+                toast_success(window, cx, format!("已恢复默认输入快捷键 {}", d));
+                cx.notify();
+            })),
+            inp_ctrl,
+            cx,
+        );
+
+        let ocr_ctrl =
+            self.render_hotkey_recorder_control(HotkeySlot::Ocr, &cfg.hotkeys.ocr_translate, cx);
+        let ocr_row = self.setting_row(
+            "hk-ocr",
+            "截图 OCR 翻译",
+            "启动全屏框选蒙层识别图片文字并自动翻译，默认 `Alt+S`。",
+            cfg.hotkeys.ocr_translate != def_hk.ocr_translate,
+            Some(Box::new(|this, window, cx| {
+                let d = HotkeyConfig::default().ocr_translate;
+                this.config.update(|c| c.hotkeys.ocr_translate = d.clone());
+                toast_success(window, cx, format!("已恢复默认 OCR 快捷键 {}", d));
+                cx.notify();
+            })),
+            ocr_ctrl,
+            cx,
+        );
+
+        let builtin_rows = vec![
+            self.setting_row(
+                "kb-copy-nth",
+                "快速复制第 N 个引擎译文",
+                "在翻译浮窗激活时直接按下对应数字键即可复制并弹出提示。",
+                false,
+                None,
+                kbd_chip("Ctrl+1 .. Ctrl+9", false, cx),
+                cx,
+            ),
+            self.setting_row(
+                "kb-swap-lang",
+                "互换源语言与目标语言",
+                "在翻译浮窗中快速反向翻译当前文本。",
+                false,
+                None,
+                kbd_chip("Ctrl+Shift+S", false, cx),
+                cx,
+            ),
+            self.setting_row(
+                "kb-esc",
+                "关闭翻译浮窗",
+                "未置顶时按 `Esc` 立即停止朗读并关闭浮窗。",
+                false,
+                None,
+                kbd_chip("Esc", false, cx),
+                cx,
+            ),
+        ];
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(22.0))
+            .child(self.card_group(
+                "全局热键（点击键帽直接按键录制，修改即时热重载）",
+                vec![sel_row, inp_row, ocr_row],
+                cx,
+            ))
+            .child(self.card_group("浮窗内置快捷键", builtin_rows, cx))
+            .into_any_element()
+    }
+
+    // ── Tab 5: History ────────────────────────────────────────────────────────
+
+    fn render_history_tab(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let faint = faint_ink(cx);
+        let hairline = settings_hairline(cx);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                pebrel_card(cx)
+                    .px(px(14.0))
+                    .py(px(10.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                div().flex_1().child(
+                                    Input::new(&self.history_search_input)
+                                        .small()
+                                        .cleanable(true)
+                                        .prefix(
+                                            Icon::new(IconName::Search)
+                                                .size(px(14.0))
+                                                .text_color(theme.muted_foreground),
+                                        ),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_xs()
+                                    .text_color(faint)
+                                    .child(format!("{} 条", self.history_items.len())),
+                            )
+                            .child(
+                                Button::new("hist-clear-btn")
+                                    .small()
+                                    .ghost()
+                                    .icon(Icon::new(IconName::Delete).text_color(theme.danger))
+                                    .label("清空")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        let _ = this.history.clear();
+                                        this.history_items.clear();
+                                        toast_info(window, cx, "已清空本地翻译历史");
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
+            .when(self.history_items.is_empty(), |el| {
+                el.child(
+                    pebrel_card(cx)
+                        .py(px(36.0))
+                        .items_center()
+                        .justify_center()
+                        .gap(px(6.0))
+                        .child(Icon::new(IconName::BookOpen).size(px(22.0)).text_color(faint))
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(faint)
+                                .child("暂无匹配的翻译历史记录"),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .children(self.history_items.iter().map(|rec| {
                         let rec_id = rec.id;
                         let copy_text = rec.result_text.clone();
+                        let reopen_text = rec.source_text.clone();
                         let lang_pair = format!(
                             "{} → {}",
                             language_display_name(&rec.source_lang),
@@ -918,15 +1764,10 @@ impl ConfigWindow {
                             .single()
                             .map(|dt| dt.format("%m-%d %H:%M").to_string())
                             .unwrap_or_default();
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .p(px(12.0))
-                            .rounded(px(10.0))
-                            .bg(theme.background)
-                            .border_1()
-                            .border_color(theme.border)
+
+                        pebrel_card(cx)
+                            .p(px(14.0))
+                            .gap(px(8.0))
                             .child(
                                 div()
                                     .flex()
@@ -942,8 +1783,9 @@ impl ConfigWindow {
                                             .when(!time_str.is_empty(), |el| {
                                                 el.child(
                                                     div()
-                                                        .text_xs()
-                                                        .text_color(theme.muted_foreground)
+                                                        .font_family(theme.mono_font_family.clone())
+                                                        .text_size(px(11.0))
+                                                        .text_color(faint)
                                                         .child(time_str),
                                                 )
                                             }),
@@ -951,37 +1793,68 @@ impl ConfigWindow {
                                     .child(
                                         div()
                                             .flex()
-                                            .gap(px(4.0))
+                                            .items_center()
+                                            .gap(px(2.0))
+                                            .child(
+                                                Button::new(SharedString::from(format!(
+                                                    "hopen-{}",
+                                                    rec.id
+                                                )))
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(IconName::Globe)
+                                                .tooltip("在翻译浮窗中重新打开")
+                                                .on_click(move |_, _, _| {
+                                                    emit(AppEvent::TranslateText(
+                                                        reopen_text.clone(),
+                                                    ));
+                                                }),
+                                            )
                                             .child(
                                                 Button::new(SharedString::from(format!(
                                                     "hcopy-{}",
                                                     rec.id
                                                 )))
-                                                .small()
+                                                .xsmall()
                                                 .ghost()
+                                                .icon(IconName::Copy)
                                                 .label("复制")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let _ = copy_to_clipboard(&copy_text);
-                                                    this.notice = Some("已复制译文".to_string());
-                                                    cx.notify();
-                                                })),
+                                                .on_click(cx.listener(
+                                                    move |_this, _, window, cx| {
+                                                        if copy_to_clipboard(&copy_text).is_ok() {
+                                                            toast_success(
+                                                                window,
+                                                                cx,
+                                                                "已复制译文到剪贴板",
+                                                            );
+                                                        }
+                                                    },
+                                                )),
                                             )
                                             .child(
                                                 Button::new(SharedString::from(format!(
                                                     "hdel-{}",
                                                     rec.id
                                                 )))
-                                                .small()
-                                                .danger()
-                                                .label("删除")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    let _ = this.history.delete(rec_id);
-                                                    this.reload_history(cx);
-                                                    cx.notify();
-                                                })),
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(
+                                                    Icon::new(IconName::Delete)
+                                                        .text_color(theme.danger),
+                                                )
+                                                .tooltip("删除此记录")
+                                                .on_click(cx.listener(
+                                                    move |this, _, window, cx| {
+                                                        let _ = this.history.delete(rec_id);
+                                                        this.reload_history(cx);
+                                                        toast_info(window, cx, "已删除记录");
+                                                        cx.notify();
+                                                    },
+                                                )),
                                             ),
                                     ),
                             )
+                            .child(div().h(px(1.0)).w_full().bg(hairline))
                             .child(div().text_sm().child(rec.source_text.clone()))
                             .child(
                                 div()
@@ -991,428 +1864,716 @@ impl ConfigWindow {
                             )
                     })),
             )
+            .into_any_element()
     }
 
-    fn render_backup_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors;
+    // ── Tab 6: Backup & WebDAV Sync ───────────────────────────────────────────
+
+    fn render_backup_tab(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
         let default_dir_str = default_backup_dir().to_string_lossy().to_string();
-        let local_card = section_card(cx);
-        let webdav_card = section_card(cx);
+
+        let local_body = div()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(desc_styled_text(
+                        &format!("包含全部配置、AI 引擎与本地历史记录，默认目录：`{}`", default_dir_str),
+                        cx,
+                    )),
+            )
+            .child(Input::new(&self.local_backup_path_input).small())
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(
+                        Button::new("local-export-btn")
+                            .small()
+                            .primary()
+                            .label("一键导出本地备份")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let custom = this
+                                    .local_backup_path_input
+                                    .read(cx)
+                                    .value()
+                                    .to_string();
+                                match export_to_file(&this.config, &this.history, Some(&custom)) {
+                                    Ok(path) => {
+                                        let msg = format!("已导出备份至：{}", path.display());
+                                        this.backup_status = Some((msg.clone(), true));
+                                        toast_success(window, cx, "本地备份导出成功");
+                                    }
+                                    Err(e) => {
+                                        let msg = format!("导出失败：{}", e);
+                                        this.backup_status = Some((msg.clone(), false));
+                                        toast_error(window, cx, msg);
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("local-import-btn")
+                            .small()
+                            .label("从本地备份恢复")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                let custom = this
+                                    .local_backup_path_input
+                                    .read(cx)
+                                    .value()
+                                    .trim()
+                                    .to_string();
+                                let target = if custom.is_empty() {
+                                    find_latest_local_backup()
+                                } else {
+                                    Some(PathBuf::from(custom))
+                                };
+                                match target {
+                                    Some(path) => {
+                                        match import_from_file(&this.config, &this.history, &path) {
+                                            Ok((svc_cnt, hist_cnt)) => {
+                                                this.reload_history(cx);
+                                                let cfg = this.config.get();
+                                                apply_theme(
+                                                    cfg.theme,
+                                                    cfg.theme_preset,
+                                                    Some(window),
+                                                    cx,
+                                                );
+                                                let msg = format!(
+                                                    "已恢复 {} 个服务配置，新增合并 {} 条历史",
+                                                    svc_cnt, hist_cnt
+                                                );
+                                                this.backup_status = Some((msg.clone(), true));
+                                                toast_success(window, cx, msg);
+                                            }
+                                            Err(e) => {
+                                                let msg = format!("导入失败：{}", e);
+                                                this.backup_status = Some((msg.clone(), false));
+                                                toast_error(window, cx, msg);
+                                            }
+                                        }
+                                    }
+                                    None => {
+                                        let msg = "未找到本地备份文件，请先导出或填写 JSON 路径"
+                                            .to_string();
+                                        this.backup_status = Some((msg.clone(), false));
+                                        toast_warning(window, cx, msg);
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("open-backup-dir-btn")
+                            .small()
+                            .ghost()
+                            .icon(IconName::FolderOpen)
+                            .label("打开目录")
+                            .on_click(|_, _, _| {
+                                let dir = default_backup_dir();
+                                let _ = std::fs::create_dir_all(&dir);
+                                open_url(&dir.to_string_lossy());
+                            }),
+                    ),
+            )
+            .into_any_element();
+
+        let webdav_body = div()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(10.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("WebDAV 目录地址（支持坚果云 / Nextcloud / Alist）"),
+                    )
+                    .child(Input::new(&self.webdav_url_input).small()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child("用户名"))
+                            .child(Input::new(&self.webdav_user_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("应用密码"),
+                            )
+                            .child(Input::new(&self.webdav_pass_input).small().mask_toggle()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child("远程备份文件名"),
+                    )
+                    .child(Input::new(&self.webdav_path_input).small()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pt(px(4.0))
+                    .child(
+                        Button::new("wd-save-btn")
+                            .small()
+                            .ghost()
+                            .label("保存配置")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.save_webdav_config(cx);
+                                this.backup_status = Some(("WebDAV 配置已保存".to_string(), true));
+                                toast_success(window, cx, "WebDAV 配置已保存");
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("wd-test-btn")
+                            .small()
+                            .label(if self.backup_busy { "处理中…" } else { "测试连接" })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.backup_busy {
+                                    return;
+                                }
+                                let wd = this.save_webdav_config(cx);
+                                this.backup_busy = true;
+                                this.backup_status =
+                                    Some(("正在测试 WebDAV 连接…".to_string(), true));
+                                cx.notify();
+
+                                let (tx, rx) = async_channel::bounded(1);
+                                runtime().spawn(async move {
+                                    let _ = tx.send(webdav_test(wd).await).await;
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    if let Ok(res) = rx.recv().await {
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.backup_busy = false;
+                                            this.backup_status = Some(match res {
+                                                Ok(msg) => (msg, true),
+                                                Err(e) => (e.to_string(), false),
+                                            });
+                                            cx.notify();
+                                        });
+                                    }
+                                    Ok::<_, anyhow::Error>(())
+                                })
+                                .detach();
+                            })),
+                    )
+                    .child(
+                        Button::new("wd-upload-btn")
+                            .small()
+                            .primary()
+                            .label("上传到云端")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.backup_busy {
+                                    return;
+                                }
+                                let wd = this.save_webdav_config(cx);
+                                let cfg = this.config.clone();
+                                let hist = this.history.clone();
+                                this.backup_busy = true;
+                                this.backup_status = Some(("正在上传到 WebDAV…".to_string(), true));
+                                cx.notify();
+
+                                let (tx, rx) = async_channel::bounded(1);
+                                runtime().spawn(async move {
+                                    let _ = tx.send(webdav_upload(cfg, hist, wd).await).await;
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    if let Ok(res) = rx.recv().await {
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.backup_busy = false;
+                                            this.backup_status = Some(match res {
+                                                Ok(msg) => (msg, true),
+                                                Err(e) => (e.to_string(), false),
+                                            });
+                                            cx.notify();
+                                        });
+                                    }
+                                    Ok::<_, anyhow::Error>(())
+                                })
+                                .detach();
+                            })),
+                    )
+                    .child(
+                        Button::new("wd-download-btn")
+                            .small()
+                            .label("从云端恢复")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.backup_busy {
+                                    return;
+                                }
+                                let wd = this.save_webdav_config(cx);
+                                let cfg = this.config.clone();
+                                let hist = this.history.clone();
+                                this.backup_busy = true;
+                                this.backup_status =
+                                    Some(("正在从 WebDAV 拉取备份…".to_string(), true));
+                                cx.notify();
+
+                                let (tx, rx) = async_channel::bounded(1);
+                                runtime().spawn(async move {
+                                    let _ = tx
+                                        .send(webdav_download_and_restore(cfg, hist, wd).await)
+                                        .await;
+                                });
+                                cx.spawn(async move |this, cx| {
+                                    if let Ok(res) = rx.recv().await {
+                                        let _ = this.update(cx, |this, cx| {
+                                            this.backup_busy = false;
+                                            match res {
+                                                Ok((svc_cnt, hist_cnt)) => {
+                                                    this.reload_history(cx);
+                                                    this.backup_status = Some((
+                                                        format!(
+                                                            "已从云端恢复 {} 个服务配置，新增合并 {} 条历史",
+                                                            svc_cnt, hist_cnt
+                                                        ),
+                                                        true,
+                                                    ));
+                                                }
+                                                Err(e) => {
+                                                    this.backup_status =
+                                                        Some((e.to_string(), false));
+                                                }
+                                            }
+                                            cx.notify();
+                                        });
+                                    }
+                                    Ok::<_, anyhow::Error>(())
+                                })
+                                .detach();
+                            })),
+                    ),
+            )
+            .into_any_element();
 
         div()
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(20.0))
             .when_some(self.backup_status.clone(), |el, (msg, is_ok)| {
+                let color = if is_ok { theme.success } else { theme.danger };
                 el.child(
                     div()
-                        .px(px(12.0))
-                        .py(px(8.0))
-                        .rounded(px(8.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(9.0))
                         .border_1()
-                        .border_color(if is_ok { colors.success } else { colors.danger })
-                        .bg(if is_ok {
-                            colors.success.opacity(0.1)
-                        } else {
-                            colors.danger.opacity(0.1)
-                        })
+                        .border_color(color.opacity(0.32))
+                        .bg(color.opacity(0.10))
                         .text_xs()
-                        .text_color(if is_ok { colors.success } else { colors.danger })
+                        .text_color(color)
+                        .child(
+                            Icon::new(if is_ok {
+                                IconName::CircleCheck
+                            } else {
+                                IconName::CircleX
+                            })
+                            .size(px(14.0))
+                            .text_color(color),
+                        )
                         .child(msg),
                 )
             })
-            // Local Backup Card
-            .child(
-                local_card
-                    .child(div().text_sm().child("本地导出与导入（含全部配置与翻译历史）"))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(colors.muted_foreground)
-                            .child(format!("默认备份目录：{}", default_dir_str)),
-                    )
-                    .child(Input::new(&self.local_backup_path_input).small())
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(
-                                Button::new("local-export-btn")
-                                    .small()
-                                    .primary()
-                                    .label("一键导出本地备份")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let custom = this
-                                            .local_backup_path_input
-                                            .read(cx)
-                                            .value()
-                                            .to_string();
-                                        match export_to_file(
-                                            &this.config,
-                                            &this.history,
-                                            Some(&custom),
-                                        ) {
-                                            Ok(path) => {
-                                                this.backup_status = Some((
-                                                    format!("已导出备份至：{}", path.display()),
-                                                    true,
-                                                ));
-                                            }
-                                            Err(e) => {
-                                                this.backup_status =
-                                                    Some((format!("导出失败：{}", e), false));
-                                            }
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("local-import-btn")
-                                    .small()
-                                    .label("从本地备份恢复")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let custom = this
-                                            .local_backup_path_input
-                                            .read(cx)
-                                            .value()
-                                            .trim()
-                                            .to_string();
-                                        let target = if custom.is_empty() {
-                                            find_latest_local_backup()
-                                        } else {
-                                            Some(PathBuf::from(custom))
-                                        };
-                                        match target {
-                                            Some(path) => {
-                                                match import_from_file(
-                                                    &this.config,
-                                                    &this.history,
-                                                    &path,
-                                                ) {
-                                                    Ok((svc_cnt, hist_cnt)) => {
-                                                        this.reload_history(cx);
-                                                        this.backup_status = Some((
-                                                            format!(
-                                                                "已恢复 {} 个服务配置，新增合并 {} 条历史（来源：{}）",
-                                                                svc_cnt,
-                                                                hist_cnt,
-                                                                path.display()
-                                                            ),
-                                                            true,
-                                                        ));
-                                                    }
-                                                    Err(e) => {
-                                                        this.backup_status = Some((
-                                                            format!("导入失败：{}", e),
-                                                            false,
-                                                        ));
-                                                    }
-                                                }
-                                            }
-                                            None => {
-                                                this.backup_status = Some((
-                                                    "未找到本地备份文件，请先导出或填写 JSON 路径"
-                                                        .to_string(),
-                                                    false,
-                                                ));
-                                            }
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("open-backup-dir-btn")
-                                    .small()
-                                    .ghost()
-                                    .label("打开备份目录")
-                                    .on_click(|_, _, _| {
-                                        let dir = default_backup_dir();
-                                        let _ = std::fs::create_dir_all(&dir);
-                                        open_url(&dir.to_string_lossy());
-                                    }),
-                            ),
-                    ),
-            )
-            // WebDAV Sync Card
-            .child(
-                webdav_card
-                    .child(div().text_sm().child("WebDAV 云端同步（支持坚果云 / Nextcloud / Alist 等）"))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(div().text_xs().text_color(colors.muted_foreground).child("WebDAV 目录地址"))
-                            .child(Input::new(&self.webdav_url_input).small()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(8.0))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .child(div().text_xs().text_color(colors.muted_foreground).child("用户名"))
-                                    .child(Input::new(&self.webdav_user_input).small()),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .child(div().text_xs().text_color(colors.muted_foreground).child("应用密码"))
-                                    .child(Input::new(&self.webdav_pass_input).small().mask_toggle()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(div().text_xs().text_color(colors.muted_foreground).child("远程备份文件名"))
-                            .child(Input::new(&self.webdav_path_input).small()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .items_center()
-                            .gap(px(8.0))
-                            .pt(px(4.0))
-                            .child(
-                                Button::new("wd-save-btn")
-                                    .small()
-                                    .ghost()
-                                    .label("保存配置")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.save_webdav_config(cx);
-                                        this.backup_status = Some(("WebDAV 配置已保存".to_string(), true));
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("wd-test-btn")
-                                    .small()
-                                    .label(if self.backup_busy { "处理中…" } else { "测试连接" })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.backup_busy {
-                                            return;
-                                        }
-                                        let wd = this.save_webdav_config(cx);
-                                        this.backup_busy = true;
-                                        this.backup_status = Some(("正在测试 WebDAV 连接…".to_string(), true));
-                                        cx.notify();
-
-                                        let (tx, rx) = async_channel::bounded(1);
-                                        runtime().spawn(async move {
-                                            let _ = tx.send(webdav_test(wd).await).await;
-                                        });
-                                        cx.spawn(async move |this, cx| {
-                                            if let Ok(res) = rx.recv().await {
-                                                let _ = this.update(cx, |this, cx| {
-                                                    this.backup_busy = false;
-                                                    this.backup_status = Some(match res {
-                                                        Ok(msg) => (msg, true),
-                                                        Err(e) => (e.to_string(), false),
-                                                    });
-                                                    cx.notify();
-                                                });
-                                            }
-                                            Ok::<_, anyhow::Error>(())
-                                        })
-                                        .detach();
-                                    })),
-                            )
-                            .child(
-                                Button::new("wd-upload-btn")
-                                    .small()
-                                    .primary()
-                                    .label("上传备份到云端")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.backup_busy {
-                                            return;
-                                        }
-                                        let wd = this.save_webdav_config(cx);
-                                        let cfg = this.config.clone();
-                                        let hist = this.history.clone();
-                                        this.backup_busy = true;
-                                        this.backup_status = Some(("正在上传到 WebDAV…".to_string(), true));
-                                        cx.notify();
-
-                                        let (tx, rx) = async_channel::bounded(1);
-                                        runtime().spawn(async move {
-                                            let _ = tx.send(webdav_upload(cfg, hist, wd).await).await;
-                                        });
-                                        cx.spawn(async move |this, cx| {
-                                            if let Ok(res) = rx.recv().await {
-                                                let _ = this.update(cx, |this, cx| {
-                                                    this.backup_busy = false;
-                                                    this.backup_status = Some(match res {
-                                                        Ok(msg) => (msg, true),
-                                                        Err(e) => (e.to_string(), false),
-                                                    });
-                                                    cx.notify();
-                                                });
-                                            }
-                                            Ok::<_, anyhow::Error>(())
-                                        })
-                                        .detach();
-                                    })),
-                            )
-                            .child(
-                                Button::new("wd-download-btn")
-                                    .small()
-                                    .label("从云端拉取恢复")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.backup_busy {
-                                            return;
-                                        }
-                                        let wd = this.save_webdav_config(cx);
-                                        let cfg = this.config.clone();
-                                        let hist = this.history.clone();
-                                        this.backup_busy = true;
-                                        this.backup_status = Some(("正在从 WebDAV 拉取备份…".to_string(), true));
-                                        cx.notify();
-
-                                        let (tx, rx) = async_channel::bounded(1);
-                                        runtime().spawn(async move {
-                                            let _ = tx
-                                                .send(webdav_download_and_restore(cfg, hist, wd).await)
-                                                .await;
-                                        });
-                                        cx.spawn(async move |this, cx| {
-                                            if let Ok(res) = rx.recv().await {
-                                                let _ = this.update(cx, |this, cx| {
-                                                    this.backup_busy = false;
-                                                    match res {
-                                                        Ok((svc_cnt, hist_cnt)) => {
-                                                            this.reload_history(cx);
-                                                            this.backup_status = Some((
-                                                                format!(
-                                                                    "已从云端恢复 {} 个服务配置，新增合并 {} 条历史",
-                                                                    svc_cnt, hist_cnt
-                                                                ),
-                                                                true,
-                                                            ));
-                                                        }
-                                                        Err(e) => {
-                                                            this.backup_status =
-                                                                Some((e.to_string(), false));
-                                                        }
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            }
-                                            Ok::<_, anyhow::Error>(())
-                                        })
-                                        .detach();
-                                    })),
-                            ),
-                    ),
-            )
+            .child(self.card_group("本地 JSON 备份与恢复", vec![local_body], cx))
+            .child(self.card_group("WebDAV 云端同步", vec![webdav_body], cx))
+            .into_any_element()
     }
 
-    fn render_about_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    // ── Tab 7: About ──────────────────────────────────────────────────────────
+
+    fn render_about_tab(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let cfg_path = self.config.config_path().to_string_lossy().to_string();
+        let cfg_dir = self
+            .config
+            .config_path()
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
 
-        section_card(cx)
-            .child(div().text_lg().child("Pot GPUI"))
+        let hero_row = div()
+            .p(px(18.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
             .child(
                 div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child("纯 Rust + GPUI + gpui-component 构建的跨平台零 WebView 极速划词翻译工具。"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(10.0))
+                            .child(
+                                div()
+                                    .size(px(36.0))
+                                    .rounded(px(10.0))
+                                    .bg(theme.primary.opacity(0.15))
+                                    .border_1()
+                                    .border_color(theme.primary.opacity(0.35))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::Globe)
+                                            .size(px(18.0))
+                                            .text_color(theme.primary),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child("Pot GPUI"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child("Rust · GPU-Native 零 WebView 划词翻译工作台"),
+                                    ),
+                            ),
+                    )
+                    .child(badge(concat!("v", env!("CARGO_PKG_VERSION")), true, cx)),
             )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(6.0))
-                    .child(badge("无 WebView2 开销", true, cx))
-                    .child(badge("SnipDo 60828 兼容", true, cx))
-                    .child(badge("AI 厂商一键预设", true, cx))
-                    .child(badge("实时流式翻译", true, cx)),
+                    .child(badge("Pebrel 风格主题体系", true, cx))
+                    .child(badge("原生 Markdown 译文渲染", true, cx))
+                    .child(badge("全局热键即时热重载", true, cx))
+                    .child(badge("SnipDo 60828 兼容", false, cx))
+                    .child(badge("多引擎并发流式", false, cx)),
             )
-            .child(
-                div()
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("配置文件路径：{}", cfg_path)),
-            )
-    }
-}
+            .into_any_element();
 
-impl Render for ConfigWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let colors = cx.theme().colors;
-        let title = match self.active_tab {
-            ConfigTab::Services => "服务与 AI 配置",
-            ConfigTab::General => "常规与外观",
-            ConfigTab::Translate => "翻译行为",
-            ConfigTab::Hotkeys => "全局快捷键",
-            ConfigTab::History => "翻译历史",
-            ConfigTab::Backup => "备份与同步",
-            ConfigTab::About => "关于应用",
-        };
+        let path_row = self.setting_row(
+            "cfg-path",
+            "本地配置文件",
+            "所有设置与引擎实例均以明文 JSON 保存，可直接备份或迁移。",
+            false,
+            None,
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .child(
+                    Button::new("open-cfg-dir-btn")
+                        .small()
+                        .ghost()
+                        .icon(IconName::FolderOpen)
+                        .label("打开目录")
+                        .on_click(move |_, _, _| {
+                            if !cfg_dir.is_empty() {
+                                open_url(&cfg_dir);
+                            }
+                        }),
+                ),
+            cx,
+        );
 
-        let sidebar = self.render_sidebar(cx);
-        let notice_badge = self.notice.clone().map(|note| badge(note, true, cx));
-        let content = match self.active_tab {
-            ConfigTab::Services => self.render_services_tab(cx).into_any_element(),
-            ConfigTab::General => self.render_general_tab(cx).into_any_element(),
-            ConfigTab::Translate => self.render_translate_tab(cx).into_any_element(),
-            ConfigTab::Hotkeys => self.render_hotkeys_tab(cx).into_any_element(),
-            ConfigTab::History => self.render_history_tab(cx).into_any_element(),
-            ConfigTab::Backup => self.render_backup_tab(cx).into_any_element(),
-            ConfigTab::About => self.render_about_tab(cx).into_any_element(),
-        };
+        let path_literal_row = div()
+            .px(px(16.0))
+            .py(px(10.0))
+            .font_family(theme.mono_font_family.clone())
+            .text_xs()
+            .text_color(theme.muted_foreground)
+            .child(cfg_path)
+            .into_any_element();
 
         div()
             .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .child(self.card_group("关于 Pot GPUI", vec![hero_row], cx))
+            .child(self.card_group("数据目录", vec![path_row, path_literal_row], cx))
+            .into_any_element()
+    }
+}
+
+// ── Fuzzy Search Scoring (ported from Pebrel search_header.rs) ────────────────
+
+fn matching_tabs(query: &str) -> Vec<ConfigTab> {
+    let q = query.trim().to_lowercase();
+    if q.is_empty() {
+        return ConfigTab::ALL.to_vec();
+    }
+    let tokens: Vec<&str> = q.split_whitespace().collect();
+    let mut scored: Vec<(ConfigTab, usize)> = ConfigTab::ALL
+        .into_iter()
+        .filter_map(|tab| {
+            let haystack = format!("{} {}", tab.label(), tab.search_terms()).to_lowercase();
+            let words: Vec<&str> = haystack
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|w| !w.is_empty())
+                .collect();
+            let mut total = 0usize;
+            for tok in &tokens {
+                total = total.checked_add(score_token(tok, &haystack, &words)?)?;
+            }
+            if haystack.contains(&q) {
+                total += 1_500;
+            }
+            Some((tab, total))
+        })
+        .collect();
+    scored.sort_by(|a, b| b.1.cmp(&a.1));
+    scored.into_iter().map(|(tab, _)| tab).collect()
+}
+
+fn score_token(token: &str, haystack: &str, words: &[&str]) -> Option<usize> {
+    if words.contains(&token) {
+        return Some(1_000);
+    }
+    if words.iter().any(|w| w.starts_with(token)) {
+        return Some(850);
+    }
+    if haystack.contains(token) {
+        return Some(700);
+    }
+    if token.chars().count() >= 2 {
+        if let Some(best) = words.iter().filter_map(|w| subsequence_score(token, w)).max() {
+            return Some(best);
+        }
+    }
+    if token.len() >= 4 && token.is_ascii() && token.bytes().all(|b| b.is_ascii_alphanumeric()) {
+        let limit = if token.len() >= 8 { 2 } else { 1 };
+        return words
+            .iter()
+            .filter(|w| w.is_ascii())
+            .filter_map(|w| {
+                let d = edit_distance_with_limit(token.as_bytes(), w.as_bytes(), limit)?;
+                Some(420usize.saturating_sub(d * 60))
+            })
+            .max();
+    }
+    None
+}
+
+fn subsequence_score(needle: &str, word: &str) -> Option<usize> {
+    let mut chars = needle.chars();
+    let mut next = chars.next()?;
+    let mut matched = 0usize;
+    let mut span = 0usize;
+    for ch in word.chars() {
+        span += usize::from(matched > 0);
+        if ch == next {
+            matched += 1;
+            if let Some(c) = chars.next() {
+                next = c;
+            } else {
+                return Some(520usize.saturating_sub(span.saturating_sub(matched) * 8));
+            }
+        }
+    }
+    None
+}
+
+fn edit_distance_with_limit(left: &[u8], right: &[u8], limit: usize) -> Option<usize> {
+    if left.len().abs_diff(right.len()) > limit {
+        return None;
+    }
+    let mut prev: Vec<usize> = (0..=right.len()).collect();
+    let mut curr = vec![0usize; right.len() + 1];
+    for (i, lb) in left.iter().enumerate() {
+        curr[0] = i + 1;
+        let mut row_min = curr[0];
+        for (j, rb) in right.iter().enumerate() {
+            curr[j + 1] = (prev[j + 1] + 1)
+                .min(curr[j] + 1)
+                .min(prev[j] + usize::from(lb != rb));
+            row_min = row_min.min(curr[j + 1]);
+        }
+        if row_min > limit {
+            return None;
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    (prev[right.len()] <= limit).then_some(prev[right.len()])
+}
+
+impl Render for ConfigWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (sidebar_bg, content_bg) = settings_surfaces(cx);
+        let hairline = settings_hairline(cx);
+        let is_light = !theme.is_dark();
+
+        let sidebar = self.render_sidebar(sidebar_bg, cx);
+        let content = match self.active_tab {
+            ConfigTab::Services => self.render_services_tab(cx),
+            ConfigTab::General => self.render_general_tab(cx),
+            ConfigTab::Translate => self.render_translate_tab(cx),
+            ConfigTab::Hotkeys => self.render_hotkeys_tab(cx),
+            ConfigTab::History => self.render_history_tab(cx),
+            ConfigTab::Backup => self.render_backup_tab(cx),
+            ConfigTab::About => self.render_about_tab(cx),
+        };
+        let section_title = self.active_tab.label();
+
+        div()
+            .id("config-window-root")
+            .relative()
+            .flex()
+            .flex_col()
             .size_full()
-            .bg(colors.sidebar)
-            .text_color(colors.foreground)
-            .child(sidebar)
+            .bg(content_bg)
+            .text_color(theme.foreground)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            // Integrated Pebrel Split Frameless TitleBar
+            .child(
+                div()
+                    .relative()
+                    .flex_shrink_0()
+                    .h(px(TITLEBAR_HEIGHT))
+                    // Split backdrop: sidebar tint meets content canvas seamlessly
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .flex()
+                            .child(
+                                div()
+                                    .w(px(SIDEBAR_WIDTH))
+                                    .h_full()
+                                    .flex_shrink_0()
+                                    .bg(sidebar_bg),
+                            )
+                            .when(is_light, |el| {
+                                el.child(div().w(px(1.0)).h_full().flex_shrink_0().bg(hairline))
+                            })
+                            .child(div().flex_1().h_full().bg(content_bg)),
+                    )
+                    .child(
+                        TitleBar::new()
+                            .h(px(TITLEBAR_HEIGHT))
+                            .bg(gpui::transparent_black())
+                            .border_b_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .w_full()
+                                    .child(
+                                        div()
+                                            .w(px(SIDEBAR_WIDTH - 12.0))
+                                            .flex_shrink_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(7.0))
+                                            .child(
+                                                div()
+                                                    .size(px(7.0))
+                                                    .rounded_full()
+                                                    .bg(theme.primary),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.foreground)
+                                                    .child("Pot GPUI"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .flex()
+                                            .items_center()
+                                            .pl(px(16.0))
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.muted_foreground)
+                                            .child(section_title),
+                                    ),
+                            ),
+                    ),
+            )
+            // Main Split Body: Sidebar + Centered Scrollable Content Canvas
             .child(
                 div()
                     .flex_1()
-                    .h_full()
+                    .min_h_0()
                     .flex()
-                    .flex_col()
-                    .bg(colors.secondary.opacity(0.35))
-                    // Header
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .px(px(20.0))
-                            .py(px(14.0))
-                            .border_b_1()
-                            .border_color(colors.border)
-                            .bg(colors.background)
-                            .child(div().text_base().child(title))
-                            .when_some(notice_badge, |el, b| el.child(b)),
-                    )
-                    // Scrollable Main Content
+                    .w_full()
+                    .child(sidebar)
+                    .when(is_light, |el| {
+                        el.child(div().w(px(1.0)).h_full().flex_shrink_0().bg(hairline))
+                    })
                     .child(
                         div()
                             .id("config-main-scroll")
                             .flex_1()
+                            .min_w_0()
+                            .h_full()
                             .overflow_y_scroll()
-                            .p(px(20.0))
-                            .child(content),
+                            .bg(content_bg)
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(CONTENT_MAX_WIDTH))
+                                    .mx_auto()
+                                    .px(px(28.0))
+                                    .pt(px(22.0))
+                                    .pb(px(52.0))
+                                    .child(content),
+                            ),
                     ),
             )
+            // Pebrel Bottom-Right Floating Toast Layer
+            .children(render_toast_layer(window, cx))
     }
 }

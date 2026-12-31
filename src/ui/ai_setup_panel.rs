@@ -1,8 +1,7 @@
-use gpui::{div, prelude::*, px, Context, Entity, SharedString, Window};
+use gpui::{div, prelude::*, px, Context, Entity, FontWeight, SharedString, Window};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
-use gpui_component::switch::Switch;
-use gpui_component::{ActiveTheme as _, Sizable as _};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 
 use crate::config::presets::{
     build_prompt_pair, AiProviderPreset, GEMINI_SUGGESTED_MODELS, OLLAMA_SUGGESTED_MODELS,
@@ -11,6 +10,10 @@ use crate::config::presets::{
 use crate::config::{ConfigStore, ServiceInstance, ServiceKind};
 use crate::services::{fetch_models, test_service_connection};
 use crate::system::{open_url, runtime};
+use crate::ui::theme::{
+    apply_selected_surface, faint_ink, neutral_hover, pebrel_card, settings_hairline,
+};
+use crate::ui::widgets::{PebrelSwitch, SegmentedControl};
 
 #[derive(Debug, Clone)]
 enum TestStatus {
@@ -134,7 +137,8 @@ impl AiSetupPanel {
         };
 
         self.kind = kind;
-        self.name_input.update(cx, |s, cx| s.set_value(name, window, cx));
+        self.name_input
+            .update(cx, |s, cx| s.set_value(name, window, cx));
         self.endpoint_input
             .update(cx, |s, cx| s.set_value(endpoint, window, cx));
         self.model_input
@@ -318,7 +322,11 @@ impl AiSetupPanel {
 
 impl Render for AiSetupPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let colors = cx.theme().colors;
+        let mono_font = cx.theme().mono_font_family.clone();
+        let hairline = settings_hairline(cx);
+        let faint = faint_ink(cx);
+        let hover_bg = neutral_hover(cx);
         let current_model = self.model_input.read(cx).value().to_string();
         let models = self.candidate_models();
 
@@ -329,15 +337,52 @@ impl Render for AiSetupPanel {
         provider_cards.push(("gemini", "Google Gemini", "免费额度"));
         provider_cards.push(("ollama", "Ollama 本地", "离线免费"));
 
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(14.0))
-            .p(px(16.0))
-            .rounded(px(12.0))
-            .bg(theme.background)
-            .border_1()
-            .border_color(theme.border)
+        let prompt_idx = PROMPT_STYLES
+            .iter()
+            .position(|p| p.id == self.prompt_style)
+            .unwrap_or(0);
+        let prompt_labels: Vec<&'static str> = PROMPT_STYLES.iter().map(|p| p.label).collect();
+        let view = cx.entity().clone();
+
+        pebrel_card(cx)
+            .p(px(18.0))
+            .gap(px(16.0))
+            // Header
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                Icon::new(IconName::Bot)
+                                    .size(px(16.0))
+                                    .text_color(colors.primary),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.foreground)
+                                    .child(if self.editing_id.is_some() {
+                                        "编辑 AI 翻译引擎"
+                                    } else {
+                                        "快速配置 AI 翻译引擎"
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(faint)
+                            .child("支持 OpenAI 兼容 · Gemini · Ollama"),
+                    ),
+            )
+            .child(div().h(px(1.0)).w_full().bg(hairline))
             // Step 1: Provider presets
             .child(
                 div()
@@ -347,8 +392,9 @@ impl Render for AiSetupPanel {
                     .child(
                         div()
                             .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child("1. 选择 AI 厂商预设（一键自动填入地址与推荐模型）"),
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(colors.muted_foreground)
+                            .child("1. 选择厂商预设（一键自动填入地址与推荐模型）"),
                     )
                     .child(
                         div()
@@ -364,39 +410,43 @@ impl Render for AiSetupPanel {
                                     .px(px(10.0))
                                     .py(px(6.0))
                                     .rounded(px(8.0))
-                                    .border_1()
-                                    .border_color(if active { theme.primary } else { theme.border })
-                                    .bg(if active {
-                                        theme.primary.opacity(0.12)
-                                    } else {
-                                        theme.secondary
-                                    })
                                     .flex()
                                     .items_center()
                                     .gap(px(6.0))
+                                    .when(active, |el| apply_selected_surface(el, true, cx))
+                                    .when(!active, |el| {
+                                        el.border_1()
+                                            .border_color(hairline)
+                                            .hover(move |s| s.bg(hover_bg))
+                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.apply_preset(&id_str, window, cx);
                                     }))
                                     .child(
                                         div()
                                             .text_sm()
-                                            .text_color(if active {
-                                                theme.primary
+                                            .font_weight(if active {
+                                                FontWeight::MEDIUM
                                             } else {
-                                                theme.foreground
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(if active {
+                                                colors.foreground
+                                            } else {
+                                                colors.muted_foreground
                                             })
                                             .child(name),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(theme.muted_foreground)
+                                            .text_color(if active { colors.primary } else { faint })
                                             .child(badge_txt),
                                     )
                             })),
                     ),
             )
-            // Step 2: API Key (skipped for Ollama)
+            // Step 2: API Key (hidden for local Ollama)
             .when(self.kind != ServiceKind::Ollama, |this| {
                 let key_url = self.current_key_url();
                 let key_hint = self.current_key_placeholder();
@@ -413,15 +463,17 @@ impl Render for AiSetupPanel {
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(theme.muted_foreground)
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors.muted_foreground)
                                         .child(format!("2. API Key（格式如 {}）", key_hint)),
                                 )
                                 .when(!key_url.is_empty(), |el| {
                                     el.child(
                                         Button::new("open-key-url-btn")
-                                            .small()
+                                            .xsmall()
                                             .ghost()
-                                            .label("获取 API Key ↗")
+                                            .icon(IconName::ExternalLink)
+                                            .label("获取 API Key")
                                             .on_click(move |_, _, _| {
                                                 open_url(key_url);
                                             }),
@@ -436,7 +488,7 @@ impl Render for AiSetupPanel {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(7.0))
                     .child(
                         div()
                             .flex()
@@ -445,17 +497,19 @@ impl Render for AiSetupPanel {
                             .child(
                                 div()
                                     .text_xs()
-                                    .text_color(theme.muted_foreground)
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(colors.muted_foreground)
                                     .child("3. 选择或拉取模型"),
                             )
                             .child(
                                 Button::new("fetch-models-btn")
-                                    .small()
+                                    .xsmall()
                                     .ghost()
+                                    .icon(IconName::Search)
                                     .label(if self.is_fetching_models {
                                         "拉取中…"
                                     } else {
-                                        "一键获取模型列表"
+                                        "拉取可用模型"
                                     })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.trigger_fetch_models(window, cx);
@@ -467,7 +521,7 @@ impl Render for AiSetupPanel {
                         el.child(
                             div()
                                 .text_xs()
-                                .text_color(theme.muted_foreground)
+                                .text_color(colors.muted_foreground)
                                 .child(note),
                         )
                     })
@@ -483,20 +537,20 @@ impl Render for AiSetupPanel {
                                     .id(SharedString::from(format!("model-chip-{}", m)))
                                     .cursor_pointer()
                                     .px(px(8.0))
-                                    .py(px(3.0))
+                                    .py(px(3.5))
                                     .rounded(px(6.0))
-                                    .border_1()
-                                    .border_color(if active { theme.primary } else { theme.border })
-                                    .bg(if active {
-                                        theme.primary.opacity(0.14)
-                                    } else {
-                                        theme.secondary
+                                    .font_family(mono_font.clone())
+                                    .text_size(px(11.5))
+                                    .when(active, |el| apply_selected_surface(el, true, cx))
+                                    .when(!active, |el| {
+                                        el.border_1()
+                                            .border_color(hairline)
+                                            .hover(move |s| s.bg(hover_bg))
                                     })
-                                    .text_xs()
                                     .text_color(if active {
-                                        theme.primary
+                                        colors.foreground
                                     } else {
-                                        theme.foreground
+                                        colors.muted_foreground
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.model_input.update(cx, |s, cx| {
@@ -513,91 +567,104 @@ impl Render for AiSetupPanel {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .child(
-                        Button::new("toggle-advanced-btn")
-                            .small()
-                            .ghost()
-                            .label(if self.show_advanced {
-                                "▼ 收起高级设置与提示词风格"
-                            } else {
-                                "▶ 展开高级设置与提示词风格（端点 / 名称 / 翻译风格 / 流式）"
-                            })
+                        div()
+                            .id("toggle-advanced-row")
+                            .flex()
+                            .items_center()
+                            .gap(px(6.0))
+                            .py(px(4.0))
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(colors.muted_foreground)
+                            .hover(move |s| s.text_color(colors.foreground))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_advanced = !this.show_advanced;
                                 cx.notify();
-                            })),
+                            }))
+                            .child(
+                                Icon::new(if self.show_advanced {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .size(px(13.0)),
+                            )
+                            .child("高级设置与提示词风格（端点 / 名称 / 翻译风格 / 流式输出）"),
                     )
                     .when(self.show_advanced, |el| {
+                        let view_for_style = view.clone();
                         el.child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(10.0))
-                                .p(px(12.0))
-                                .rounded(px(10.0))
-                                .bg(theme.secondary.opacity(0.5))
+                                .gap(px(12.0))
+                                .p(px(14.0))
+                                .rounded(px(9.0))
+                                .bg(colors.muted)
                                 .border_1()
-                                .border_color(theme.border)
+                                .border_color(hairline)
                                 .child(
                                     div()
                                         .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
-                                        .child(div().text_xs().text_color(theme.muted_foreground).child("配置名称"))
-                                        .child(Input::new(&self.name_input).small()),
-                                )
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(4.0))
-                                        .child(div().text_xs().text_color(theme.muted_foreground).child("API 端点地址"))
-                                        .child(Input::new(&self.endpoint_input).small()),
+                                        .gap(px(10.0))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(colors.muted_foreground)
+                                                        .child("显示名称"),
+                                                )
+                                                .child(Input::new(&self.name_input).small()),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(4.0))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(colors.muted_foreground)
+                                                        .child("API 端点地址"),
+                                                )
+                                                .child(Input::new(&self.endpoint_input).small()),
+                                        ),
                                 )
                                 .child(
                                     div()
                                         .flex()
                                         .flex_col()
                                         .gap(px(6.0))
-                                        .child(div().text_xs().text_color(theme.muted_foreground).child("翻译提示词风格"))
                                         .child(
                                             div()
-                                                .flex()
-                                                .flex_wrap()
-                                                .gap(px(6.0))
-                                                .children(PROMPT_STYLES.iter().map(|tpl| {
-                                                    let active = self.prompt_style == tpl.id;
-                                                    let style_id = tpl.id.to_string();
-                                                    div()
-                                                        .id(SharedString::from(format!("tpl-{}", tpl.id)))
-                                                        .cursor_pointer()
-                                                        .px(px(9.0))
-                                                        .py(px(4.0))
-                                                        .rounded(px(6.0))
-                                                        .border_1()
-                                                        .border_color(if active {
-                                                            theme.primary
-                                                        } else {
-                                                            theme.border
-                                                        })
-                                                        .bg(if active {
-                                                            theme.primary.opacity(0.14)
-                                                        } else {
-                                                            theme.background
-                                                        })
-                                                        .text_xs()
-                                                        .text_color(if active {
-                                                            theme.primary
-                                                        } else {
-                                                            theme.foreground
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.prompt_style = style_id.clone();
+                                                .text_xs()
+                                                .text_color(colors.muted_foreground)
+                                                .child("翻译提示词风格"),
+                                        )
+                                        .child(
+                                            SegmentedControl::new(
+                                                "ai-prompt-style",
+                                                prompt_labels,
+                                                prompt_idx,
+                                                move |ix, _, cx| {
+                                                    if let Some(tpl) = PROMPT_STYLES.get(ix) {
+                                                        let id = tpl.id.to_string();
+                                                        view_for_style.update(cx, |this, cx| {
+                                                            this.prompt_style = id;
                                                             cx.notify();
-                                                        }))
-                                                        .child(tpl.label)
-                                                })),
+                                                        });
+                                                    }
+                                                },
+                                            )
+                                            .compact(),
                                         ),
                                 )
                                 .child(
@@ -605,14 +672,31 @@ impl Render for AiSetupPanel {
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .child(div().text_sm().child("流式输出 (Stream)"))
+                                        .pt(px(6.0))
+                                        .border_t_1()
+                                        .border_color(hairline)
                                         .child(
-                                            Switch::new("ai-stream-switch")
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .gap(px(2.0))
+                                                .child(div().text_sm().child("流式输出 (Stream)"))
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(colors.muted_foreground)
+                                                        .child("实时逐字渲染译文，显著降低首字等待延迟"),
+                                                ),
+                                        )
+                                        .child(
+                                            PebrelSwitch::new("ai-stream-switch")
                                                 .checked(self.stream)
-                                                .on_click(cx.listener(|this, checked: &bool, _, cx| {
-                                                    this.stream = *checked;
-                                                    cx.notify();
-                                                })),
+                                                .on_click(cx.listener(
+                                                    |this, checked: &bool, _, cx| {
+                                                        this.stream = *checked;
+                                                        cx.notify();
+                                                    },
+                                                )),
                                         ),
                                 ),
                         )
@@ -622,51 +706,56 @@ impl Render for AiSetupPanel {
             .when_some(
                 match &self.test_status {
                     TestStatus::Idle => None,
-                    TestStatus::Testing => Some(("正在测试连接…".to_string(), false, false)),
+                    TestStatus::Testing => Some(("正在测试连接…".to_string(), 0u8)),
                     TestStatus::Success {
                         preview,
                         latency_ms,
                     } => Some((
-                        format!("连接成功 ({}ms) · 试译结果：{}", latency_ms, preview),
-                        true,
-                        false,
+                        format!("连接成功 ({}ms) · 试译：{}", latency_ms, preview),
+                        1u8,
                     )),
-                    TestStatus::Failed(err) => Some((format!("测试失败：{}", err), false, true)),
+                    TestStatus::Failed(err) => Some((format!("测试失败：{}", err), 2u8)),
                 },
-                |el, (msg, is_ok, is_err)| {
+                |el, (msg, status)| {
+                    let (icon, fg, bg, bd) = match status {
+                        1 => (
+                            IconName::CircleCheck,
+                            colors.success,
+                            colors.success.opacity(0.10),
+                            colors.success.opacity(0.32),
+                        ),
+                        2 => (
+                            IconName::CircleX,
+                            colors.danger,
+                            colors.danger.opacity(0.10),
+                            colors.danger.opacity(0.32),
+                        ),
+                        _ => (
+                            IconName::LoaderCircle,
+                            colors.muted_foreground,
+                            colors.muted,
+                            hairline,
+                        ),
+                    };
                     el.child(
                         div()
-                            .px(px(10.0))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .px(px(12.0))
                             .py(px(8.0))
                             .rounded(px(8.0))
                             .border_1()
-                            .border_color(if is_ok {
-                                theme.success
-                            } else if is_err {
-                                theme.danger
-                            } else {
-                                theme.border
-                            })
-                            .bg(if is_ok {
-                                theme.success.opacity(0.1)
-                            } else if is_err {
-                                theme.danger.opacity(0.1)
-                            } else {
-                                theme.secondary
-                            })
+                            .border_color(bd)
+                            .bg(bg)
                             .text_xs()
-                            .text_color(if is_ok {
-                                theme.success
-                            } else if is_err {
-                                theme.danger
-                            } else {
-                                theme.foreground
-                            })
-                            .child(msg),
+                            .text_color(fg)
+                            .child(Icon::new(icon).size(px(14.0)).text_color(fg))
+                            .child(div().flex_1().child(msg)),
                     )
                 },
             )
-            // Bottom test button (Save/Cancel handled by parent container)
+            // Test Button Row
             .child(
                 div().flex().items_center().gap(px(8.0)).child(
                     Button::new("ai-test-btn")

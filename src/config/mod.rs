@@ -22,6 +22,119 @@ impl Default for ThemePreference {
     }
 }
 
+/// Curated low-saturation theme catalog modeled after Pebrel's reviewed palettes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemePreset {
+    Nord,
+    NordLight,
+    WarmSand,
+    CatppuccinMocha,
+    CatppuccinLatte,
+    BreezeDark,
+    BreezeLight,
+    MintDark,
+    MintLight,
+    SilverLight,
+    SlateLight,
+    GlassDark,
+}
+
+impl Default for ThemePreset {
+    fn default() -> Self {
+        Self::Nord
+    }
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 12] = [
+        Self::Nord,
+        Self::NordLight,
+        Self::WarmSand,
+        Self::CatppuccinMocha,
+        Self::CatppuccinLatte,
+        Self::BreezeDark,
+        Self::BreezeLight,
+        Self::MintDark,
+        Self::MintLight,
+        Self::SilverLight,
+        Self::SlateLight,
+        Self::GlassDark,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Nord => "Nord",
+            Self::NordLight => "Nord Light",
+            Self::WarmSand => "Warm Sand",
+            Self::CatppuccinMocha => "Catppuccin Mocha",
+            Self::CatppuccinLatte => "Catppuccin Latte",
+            Self::BreezeDark => "Breeze Dark",
+            Self::BreezeLight => "Breeze Light",
+            Self::MintDark => "Mint Dark",
+            Self::MintLight => "Mint Light",
+            Self::SilverLight => "Silver Light",
+            Self::SlateLight => "Slate Light",
+            Self::GlassDark => "Glass Dark",
+        }
+    }
+
+    pub const fn short_label(self) -> &'static str {
+        match self {
+            Self::CatppuccinMocha => "Mocha",
+            Self::CatppuccinLatte => "Latte",
+            other => other.label(),
+        }
+    }
+
+    pub const fn is_light(self) -> bool {
+        matches!(
+            self,
+            Self::NordLight
+                | Self::WarmSand
+                | Self::CatppuccinLatte
+                | Self::BreezeLight
+                | Self::MintLight
+                | Self::SilverLight
+                | Self::SlateLight
+        )
+    }
+
+    /// Resolve the light/dark sibling of the user's chosen theme family
+    /// (mirrors Pebrel's `for_system_appearance` pairing).
+    pub const fn for_system_appearance(self, is_light: bool) -> Self {
+        match (self, is_light) {
+            (Self::Nord | Self::NordLight, true) => Self::NordLight,
+            (Self::Nord | Self::NordLight | Self::WarmSand | Self::SilverLight, false) => {
+                Self::Nord
+            }
+            (Self::WarmSand, true) => Self::WarmSand,
+            (Self::SilverLight, true) => Self::SilverLight,
+            (Self::CatppuccinMocha | Self::CatppuccinLatte, true) => Self::CatppuccinLatte,
+            (Self::CatppuccinMocha | Self::CatppuccinLatte, false) => Self::CatppuccinMocha,
+            (Self::BreezeDark | Self::BreezeLight, true) => Self::BreezeLight,
+            (Self::BreezeDark | Self::BreezeLight, false) => Self::BreezeDark,
+            (Self::MintDark | Self::MintLight, true) => Self::MintLight,
+            (Self::MintDark | Self::MintLight, false) => Self::MintDark,
+            (Self::SlateLight | Self::GlassDark, true) => Self::SlateLight,
+            (Self::SlateLight | Self::GlassDark, false) => Self::GlassDark,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDensity {
+    Standard,
+    Compact,
+}
+
+impl Default for UiDensity {
+    fn default() -> Self {
+        Self::Standard
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoCopyMode {
@@ -192,7 +305,7 @@ impl ServiceInstance {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HotkeyConfig {
     pub selection_translate: String,
     pub input_translate: String,
@@ -209,7 +322,7 @@ impl Default for HotkeyConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebDavConfig {
     #[serde(default)]
     pub url: String,
@@ -239,6 +352,12 @@ impl Default for WebDavConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme: ThemePreference,
+    #[serde(default)]
+    pub theme_preset: ThemePreset,
+    #[serde(default)]
+    pub density: UiDensity,
+    #[serde(default = "default_true")]
+    pub render_markdown: bool,
     pub server_port: u16,
     pub source_lang: String,
     pub target_lang: String,
@@ -262,6 +381,9 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: ThemePreference::System,
+            theme_preset: ThemePreset::Nord,
+            density: UiDensity::Standard,
+            render_markdown: true,
             server_port: 60828,
             source_lang: "auto".to_string(),
             target_lang: "zh_cn".to_string(),
@@ -281,6 +403,19 @@ impl Default for AppConfig {
                 ServiceInstance::new_builtin(ServiceKind::GoogleFree),
             ],
         }
+    }
+}
+
+impl AppConfig {
+    /// Reset appearance, behavior, and hotkey preferences to factory defaults
+    /// while preserving user-configured translation services and WebDAV credentials
+    /// (mirrors Pebrel's non-destructive "Restore defaults" contract).
+    pub fn reset_preferences_preserving_credentials(&mut self) {
+        let services = std::mem::take(&mut self.services);
+        let webdav = std::mem::take(&mut self.webdav);
+        *self = Self::default();
+        self.services = services;
+        self.webdav = webdav;
     }
 }
 

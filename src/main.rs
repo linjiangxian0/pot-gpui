@@ -8,10 +8,10 @@ mod system;
 mod ui;
 
 use gpui::{
-    point, px, size, App, AppContext as _, Application, Bounds, Entity, TitlebarOptions,
-    WindowBounds, WindowHandle, WindowKind, WindowOptions,
+    point, px, size, App, AppContext as _, Application, Bounds, Entity, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions,
 };
-use gpui_component::Root;
+use gpui_component::{Root, TitleBar};
 use log::info;
 
 use crate::config::ConfigStore;
@@ -45,14 +45,10 @@ fn open_or_focus_config(
         }
     }
 
-    let bounds = Bounds::centered(None, size(px(880.0), px(640.0)), cx);
+    let bounds = Bounds::centered(None, size(px(940.0), px(680.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Pot GPUI · 设置".into()),
-            appears_transparent: false,
-            ..Default::default()
-        }),
+        titlebar: Some(TitleBar::title_bar_options()),
         ..Default::default()
     };
 
@@ -88,10 +84,13 @@ fn open_or_update_translate(
     }
 
     let cfg = config.get();
-    let popup_size = size(px(480.0), px(560.0));
+    let popup_size = size(px(500.0), px(580.0));
     let bounds = if cfg.follow_mouse {
         if let Some((mx, my)) = system::cursor_position() {
-            Bounds::new(point(px((mx + 12) as f32), px((my + 12) as f32)), popup_size)
+            Bounds::new(
+                point(px((mx + 12) as f32), px((my + 12) as f32)),
+                popup_size,
+            )
         } else {
             Bounds::centered(None, popup_size, cx)
         }
@@ -102,11 +101,7 @@ fn open_or_update_translate(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         kind: WindowKind::PopUp,
-        titlebar: Some(TitlebarOptions {
-            title: Some("Pot GPUI".into()),
-            appears_transparent: false,
-            ..Default::default()
-        }),
+        titlebar: Some(TitleBar::title_bar_options()),
         focus: true,
         ..Default::default()
     };
@@ -139,15 +134,19 @@ fn main() {
     let event_rx = init_event_bus();
     system::server::start_http_server(cfg_snapshot.server_port);
 
-    // Start native system tray and global shortcuts
+    // Start native system tray
     let _tray = TrayController::start();
-    let _hotkeys = HotkeyController::start(&cfg_snapshot.hotkeys);
 
     Application::new()
         .with_assets(gpui_component_assets::Assets)
         .run(move |cx: &mut App| {
             gpui_component::init(cx);
-            apply_theme_preference(cfg_snapshot.theme, cx);
+            apply_theme_preference(cfg_snapshot.theme, cfg_snapshot.theme_preset, cx);
+
+            // Keep HotkeyController on the main UI thread so global hotkeys can hot-reload live
+            let hotkeys = std::rc::Rc::new(std::cell::RefCell::new(HotkeyController::start(
+                &cfg_snapshot.hotkeys,
+            )));
 
             let registry = std::rc::Rc::new(std::cell::RefCell::new(WindowRegistry {
                 config_window: None,
@@ -166,6 +165,7 @@ fn main() {
             let cfg_loop = config_store.clone();
             let hist_loop = history_store.clone();
             let reg_loop = registry.clone();
+            let hk_loop = hotkeys.clone();
             cx.spawn(async move |cx| {
                 while let Ok(ev) = event_rx.recv().await {
                     let _ = cx.update(|cx| match ev {
@@ -202,7 +202,8 @@ fn main() {
                         }
                         AppEvent::OcrTranslate { translate_after } => {
                             let ocr_lang = cfg_loop.get().ocr_lang;
-                            std::thread::spawn(move || match system::ocr::select_and_ocr(&ocr_lang) {
+                            std::thread::spawn(move || match system::ocr::select_and_ocr(&ocr_lang)
+                            {
                                 Ok(Some(text)) => {
                                     emit(AppEvent::OcrResult {
                                         text,
@@ -242,8 +243,9 @@ fn main() {
                             );
                         }
                         AppEvent::ConfigChanged => {
-                            let theme = cfg_loop.get().theme;
-                            apply_theme_preference(theme, cx);
+                            let current = cfg_loop.get();
+                            apply_theme_preference(current.theme, current.theme_preset, cx);
+                            hk_loop.borrow_mut().reload(&current.hotkeys);
                         }
                         AppEvent::Quit => {
                             system::tts::stop();

@@ -1,38 +1,52 @@
-use gpui::{div, prelude::*, px, Context, Entity, SharedString, Subscription, Window};
+use std::time::Instant;
+
+use gpui::{
+    div, prelude::*, px, relative, Context, Entity, FontWeight, KeyDownEvent, SharedString,
+    Subscription, Window,
+};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{ActiveTheme as _, Sizable as _};
+use gpui_component::text::TextView;
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar};
 
-use crate::config::{AutoCopyMode, ConfigStore, ServiceInstance};
+use crate::config::{AutoCopyMode, ConfigStore, ServiceInstance, ThemePreference};
 use crate::event::{emit, AppEvent};
 use crate::services::{
     language_display_name, translate_stream, StreamUpdate, SUPPORTED_LANGUAGES,
 };
 use crate::storage::history::HistoryStore;
 use crate::system::{copy_to_clipboard, lang_detect, runtime, set_window_always_on_top, tts};
-use crate::ui::badge;
+use crate::ui::theme::{
+    apply_theme, faint_ink, neutral_hover, pebrel_card, settings_hairline, settings_surfaces,
+};
+use crate::ui::widgets::{
+    render_toast_layer, toast_info, toast_success, CopyFeedback,
+};
+use crate::ui::{badge, kbd_chip};
 
-#[derive(Debug, Clone)]
 struct EngineResultCard {
     service: ServiceInstance,
     output: String,
     error: Option<String>,
     loading: bool,
     collapsed: bool,
+    latency_ms: Option<u128>,
+    copy_feedback: Entity<CopyFeedback>,
 }
 
 pub struct TranslateWindow {
     config: ConfigStore,
     history: HistoryStore,
     source_input: Entity<InputState>,
+    source_copy: Entity<CopyFeedback>,
     source_lang: String,
     target_lang: String,
     effective_target: String,
     detected_lang: String,
     cards: Vec<EngineResultCard>,
     generation: u64,
-    copied_hint: Option<String>,
     pinned: bool,
+    render_markdown: bool,
     has_been_active: bool,
     is_speaking: bool,
     _subscriptions: Vec<Subscription>,
@@ -57,14 +71,15 @@ impl TranslateWindow {
         let source_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .auto_grow(3, 8)
-                .placeholder("输入要翻译的内容（Ctrl+Enter 快捷翻译）…")
+                .placeholder("输入要翻译的内容（Ctrl+Enter 翻译 · Esc 关闭）…")
                 .default_value(cleaned.clone())
         });
+        let source_copy = cx.new(|_| CopyFeedback::new());
+        let source_copy_obs = cx.observe(&source_copy, |_, _, cx| cx.notify());
 
         let pinned = cfg.always_on_top;
         set_window_always_on_top(window, pinned);
 
-        // Subscribe to Enter / Ctrl+Enter inside source_input
         let input_sub = cx.subscribe_in(
             &source_input,
             window,
@@ -78,7 +93,6 @@ impl TranslateWindow {
             },
         );
 
-        // Enforce real `close_on_blur` when not pinned
         let activation_sub = cx.observe_window_activation(window, |this, window, _cx| {
             if window.is_window_active() {
                 this.has_been_active = true;
@@ -88,21 +102,30 @@ impl TranslateWindow {
             }
         });
 
+        let cfg_for_appearance = config.clone();
+        let appearance_sub = window.observe_window_appearance(move |window, cx| {
+            let current = cfg_for_appearance.get();
+            if current.theme == ThemePreference::System {
+                apply_theme(current.theme, current.theme_preset, Some(window), cx);
+            }
+        });
+
         let mut this = Self {
             config,
             history,
             source_input,
+            source_copy,
             source_lang: cfg.source_lang,
             target_lang: cfg.target_lang.clone(),
             effective_target: cfg.target_lang,
             detected_lang: String::new(),
             cards: Vec::new(),
             generation: 0,
-            copied_hint: None,
             pinned,
+            render_markdown: cfg.render_markdown,
             has_been_active: window.is_window_active(),
             is_speaking: false,
-            _subscriptions: vec![input_sub, activation_sub],
+            _subscriptions: vec![input_sub, activation_sub, appearance_sub, source_copy_obs],
         };
 
         if auto_translate && !cleaned.trim().is_empty() {
@@ -119,6 +142,7 @@ impl TranslateWindow {
         cx: &mut Context<Self>,
     ) {
         let cfg = self.config.get();
+        self.render_markdown = cfg.render_markdown;
         let cleaned = if cfg.delete_newline {
             clean_newlines(&text)
         } else {
@@ -172,100 +196,178 @@ impl TranslateWindow {
         self.cards = enabled_services
             .iter()
             .cloned()
-            .map(|service| EngineResultCard {
-                service,
-                output: String::new(),
-                error: None,
-                loading: true,
-                collapsed: false,
+            .map(|service| {
+                let copy_feedback = cx.new(|_| CopyFeedback::new());
+                cx.observe(&copy_feedback, |_, _, cx| cx.notify()).detach();
+                EngineResultCard {
+                    service,
+                    output: String::new(),
+                    error: None,
+                    loading: true,
+                    collapsed: false,
+                    latency_ms: None,
+                    copy_feedback,
+                }
             })
             .collect();
         cx.notify();
 
         for (idx, service) in enabled_services.into_iter().enumerate() {
-            let (tx, rx) = async_channel::unbounded();
-            let text_clone = trimmed.clone();
-            let from_clone = self.source_lang.clone();
-            let to_clone = effective_target.clone();
-            let detected_clone = detected.clone();
-            let service_clone = service.clone();
+            self.spawn_engine_task(
+                idx,
+                service,
+                trimmed.clone(),
+                self.source_lang.clone(),
+                effective_target.clone(),
+                detected.clone(),
+                current_gen,
+                cfg.history_enabled,
+                cfg.auto_copy,
+                cx,
+            );
+        }
+    }
 
-            runtime().spawn(async move {
-                translate_stream(
-                    service_clone,
-                    text_clone,
-                    from_clone,
-                    to_clone,
-                    detected_clone,
-                    tx,
-                )
-                .await;
-            });
+    fn retry_card(&mut self, idx: usize, cx: &mut Context<Self>) {
+        let text = self.source_input.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let Some(card) = self.cards.get_mut(idx) else {
+            return;
+        };
+        let service = card.service.clone();
+        card.loading = true;
+        card.error = None;
+        card.output.clear();
+        card.latency_ms = None;
+        cx.notify();
 
-            let history = self.history.clone();
-            let save_history = cfg.history_enabled;
-            let auto_copy = cfg.auto_copy;
-            let source_for_hist = trimmed.clone();
-            let detected_for_hist = detected.clone();
-            let target_for_hist = effective_target.clone();
-            let service_name = service.name.clone();
+        let cfg = self.config.get();
+        let current_gen = self.generation;
+        self.spawn_engine_task(
+            idx,
+            service,
+            text,
+            self.source_lang.clone(),
+            self.effective_target.clone(),
+            self.detected_lang.clone(),
+            current_gen,
+            cfg.history_enabled,
+            cfg.auto_copy,
+            cx,
+        );
+    }
 
-            cx.spawn(async move |this, cx| {
-                while let Ok(update) = rx.recv().await {
-                    let should_stop = matches!(update, StreamUpdate::Done(_) | StreamUpdate::Error(_));
-                    let _ = this.update(cx, |this, cx| {
-                        if this.generation != current_gen {
-                            return;
-                        }
-                        if let Some(card) = this.cards.get_mut(idx) {
-                            match &update {
-                                StreamUpdate::Chunk(partial) => {
-                                    card.output = partial.clone();
-                                    card.error = None;
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_engine_task(
+        &self,
+        idx: usize,
+        service: ServiceInstance,
+        source_text: String,
+        from_lang: String,
+        to_lang: String,
+        detected_lang: String,
+        current_gen: u64,
+        save_history: bool,
+        auto_copy: AutoCopyMode,
+        cx: &mut Context<Self>,
+    ) {
+        let (tx, rx) = async_channel::unbounded();
+        let service_clone = service.clone();
+        let text_clone = source_text.clone();
+        let from_clone = from_lang.clone();
+        let to_clone = to_lang.clone();
+        let detected_clone = detected_lang.clone();
+        let started = Instant::now();
+
+        runtime().spawn(async move {
+            translate_stream(
+                service_clone,
+                text_clone,
+                from_clone,
+                to_clone,
+                detected_clone,
+                tx,
+            )
+            .await;
+        });
+
+        let history = self.history.clone();
+        let service_name = service.name.clone();
+
+        cx.spawn(async move |this, cx| {
+            while let Ok(update) = rx.recv().await {
+                let should_stop = matches!(update, StreamUpdate::Done(_) | StreamUpdate::Error(_));
+                let elapsed = started.elapsed().as_millis();
+                let _ = this.update(cx, |this, cx| {
+                    if this.generation != current_gen {
+                        return;
+                    }
+                    if let Some(card) = this.cards.get_mut(idx) {
+                        match &update {
+                            StreamUpdate::Chunk(partial) => {
+                                card.output = partial.clone();
+                                card.error = None;
+                            }
+                            StreamUpdate::Done(final_text) => {
+                                card.output = final_text.clone();
+                                card.loading = false;
+                                card.error = None;
+                                card.latency_ms = Some(elapsed);
+                                if save_history && !final_text.is_empty() {
+                                    let _ = history.insert(
+                                        &source_text,
+                                        final_text,
+                                        &detected_lang,
+                                        &to_lang,
+                                        &service_name,
+                                    );
                                 }
-                                StreamUpdate::Done(final_text) => {
-                                    card.output = final_text.clone();
-                                    card.loading = false;
-                                    card.error = None;
-                                    if save_history && !final_text.is_empty() {
-                                        let _ = history.insert(
-                                            &source_for_hist,
-                                            final_text,
-                                            &detected_for_hist,
-                                            &target_for_hist,
-                                            &service_name,
-                                        );
-                                    }
-                                    if idx == 0 {
-                                        match auto_copy {
-                                            AutoCopyMode::Target => {
-                                                let _ = copy_to_clipboard(final_text);
-                                            }
-                                            AutoCopyMode::SourceAndTarget => {
-                                                let _ = copy_to_clipboard(&format!(
-                                                    "{}\n\n{}",
-                                                    source_for_hist, final_text
-                                                ));
-                                            }
-                                            _ => {}
+                                if idx == 0 {
+                                    match auto_copy {
+                                        AutoCopyMode::Target => {
+                                            let _ = copy_to_clipboard(final_text);
                                         }
+                                        AutoCopyMode::SourceAndTarget => {
+                                            let _ = copy_to_clipboard(&format!(
+                                                "{}\n\n{}",
+                                                source_text, final_text
+                                            ));
+                                        }
+                                        _ => {}
                                     }
-                                }
-                                StreamUpdate::Error(err) => {
-                                    card.loading = false;
-                                    card.error = Some(err.clone());
                                 }
                             }
+                            StreamUpdate::Error(err) => {
+                                card.loading = false;
+                                card.error = Some(err.clone());
+                                card.latency_ms = Some(elapsed);
+                            }
                         }
-                        cx.notify();
-                    });
-                    if should_stop {
-                        break;
                     }
+                    cx.notify();
+                });
+                if should_stop {
+                    break;
                 }
-                Ok::<_, anyhow::Error>(())
-            })
-            .detach();
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .detach();
+    }
+
+    fn copy_card_result(&mut self, idx: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(card) = self.cards.get(idx) {
+            if !card.output.is_empty() {
+                let text = card.output.clone();
+                let svc_name = card.service.name.clone();
+                let feedback = card.copy_feedback.clone();
+                if copy_to_clipboard(&text).is_ok() {
+                    feedback.update(cx, |fb, cx| fb.mark_copied(cx));
+                    toast_success(window, cx, format!("已复制「{}」译文", svc_name));
+                }
+            }
         }
     }
 
@@ -324,6 +426,42 @@ impl TranslateWindow {
             cx.notify();
         }
     }
+
+    fn handle_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+
+        // Esc closes unpinned popup immediately
+        if key == "escape" && !self.pinned {
+            tts::stop();
+            window.remove_window();
+            return;
+        }
+
+        // Ctrl+Shift+S swaps languages
+        if (mods.control || mods.platform) && mods.shift && key.eq_ignore_ascii_case("s") {
+            self.swap_languages(cx);
+            toast_info(window, cx, "已互换源语言与目标语言");
+            return;
+        }
+
+        // Ctrl+1..9 copies the N-th translation result directly
+        if (mods.control || mods.platform) && !mods.alt && !mods.shift && key.len() == 1 {
+            if let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)) {
+                if (1..=9).contains(&digit) {
+                    let idx = (digit - 1) as usize;
+                    if idx < self.cards.len() {
+                        self.copy_card_result(idx, window, cx);
+                    }
+                }
+            }
+        }
+    }
 }
 
 fn clean_newlines(s: &str) -> String {
@@ -337,371 +475,695 @@ fn clean_newlines(s: &str) -> String {
 }
 
 impl Render for TranslateWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let mono_font = cx.theme().mono_font_family.clone();
+        let (_sidebar_bg, canvas_bg) = settings_surfaces(cx);
+        let hairline = settings_hairline(cx);
+        let faint = faint_ink(cx);
+        let hover_bg = neutral_hover(cx);
+
         let detected_label = if self.detected_lang.is_empty() {
             None
         } else {
             Some(language_display_name(&self.detected_lang))
         };
         let target_tts_lang = self.effective_target.clone();
+        let auto_switched_target = self.source_lang == "auto"
+            && !self.detected_lang.is_empty()
+            && self.effective_target != self.target_lang;
 
-        div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .bg(theme.sidebar)
-            .text_color(theme.foreground)
-            .p(px(12.0))
-            .gap(px(10.0))
-            // Compact Top Bar
-            .child(
+        let source_copied = self.source_copy.read(cx).is_copied();
+        let render_md = self.render_markdown;
+
+        // Pre-build result cards with `window` so native Markdown TextView can initialize cleanly
+        let mut result_cards = Vec::with_capacity(self.cards.len());
+        for (idx, card) in self.cards.iter().enumerate() {
+            let out_for_tts = card.output.clone();
+            let tts_lang = target_tts_lang.clone();
+            let is_copied = card.copy_feedback.read(cx).is_copied();
+            let char_count = card.output.chars().count();
+            let model_tag = if card.service.kind.is_ai() && !card.service.model.is_empty() {
+                Some(card.service.model.clone())
+            } else {
+                None
+            };
+
+            let body_el = if let Some(err) = &card.error {
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .px(px(4.0))
+                    .gap(px(8.0))
+                    .p(px(10.0))
+                    .rounded(px(8.0))
+                    .bg(colors.danger.opacity(0.10))
+                    .border_1()
+                    .border_color(colors.danger.opacity(0.28))
                     .child(
                         div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .child(div().text_sm().child("Pot GPUI"))
-                            .when_some(self.copied_hint.clone(), |el, hint| {
-                                el.child(badge(hint, true, cx))
-                            }),
+                            .flex_1()
+                            .text_xs()
+                            .text_color(colors.danger)
+                            .child(err.clone()),
                     )
                     .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(4.0))
-                            .when(self.is_speaking, |el| {
-                                el.child(
-                                    Button::new("stop-tts-btn")
-                                        .small()
-                                        .ghost()
-                                        .label("停止朗读")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            tts::stop();
-                                            this.is_speaking = false;
-                                            this.copied_hint = None;
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(
-                                Button::new("quick-ocr-btn")
-                                    .small()
-                                    .ghost()
-                                    .label("框选 OCR")
-                                    .on_click(|_, _, _| {
-                                        emit(AppEvent::OcrTranslate {
-                                            translate_after: true,
-                                        });
-                                    }),
-                            )
-                            .child(
-                                Button::new("pin-window-btn")
-                                    .small()
-                                    .when(self.pinned, |b| b.primary())
-                                    .when(!self.pinned, |b| b.ghost())
-                                    .label(if self.pinned { "已置顶" } else { "置顶" })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.pinned = !this.pinned;
-                                        set_window_always_on_top(window, this.pinned);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("open-settings-btn")
-                                    .small()
-                                    .ghost()
-                                    .label("设置")
-                                    .on_click(|_, _, _| emit(AppEvent::OpenConfig)),
-                            ),
-                    ),
-            )
-            // Source Input Card
-            .child(
+                        Button::new(SharedString::from(format!("retry-card-{}", idx)))
+                            .xsmall()
+                            .ghost()
+                            .icon(IconName::Redo2)
+                            .label("重试")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.retry_card(idx, cx);
+                            })),
+                    )
+                    .into_any_element()
+            } else if card.output.is_empty() && card.loading {
                 div()
                     .flex()
-                    .flex_col()
-                    .rounded(px(12.0))
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .overflow_hidden()
-                    .child(div().p(px(10.0)).child(Input::new(&self.source_input).appearance(false)))
+                    .items_center()
+                    .gap(px(6.0))
+                    .text_sm()
+                    .text_color(colors.muted_foreground)
+                    .child(
+                        Icon::new(IconName::LoaderCircle)
+                            .size(px(14.0))
+                            .text_color(colors.primary),
+                    )
+                    .child("正在请求翻译…")
+                    .into_any_element()
+            } else if render_md {
+                let md_id = SharedString::from(format!("tr-md-{}-{}", self.generation, idx));
+                div()
+                    .w_full()
+                    .text_sm()
+                    .line_height(relative(1.6))
+                    .child(
+                        TextView::markdown(md_id, card.output.clone(), window, cx)
+                            .selectable(true),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .w_full()
+                    .text_sm()
+                    .line_height(relative(1.6))
+                    .text_color(colors.foreground)
+                    .child(card.output.clone())
+                    .into_any_element()
+            };
+
+            let card_el = pebrel_card(cx)
+                .overflow_hidden()
+                // Card Header
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(14.0))
+                        .py(px(8.0))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(7.0))
+                                .child(
+                                    div()
+                                        .size(px(6.0))
+                                        .rounded_full()
+                                        .bg(if card.error.is_some() {
+                                            colors.danger
+                                        } else if card.loading {
+                                            colors.warning
+                                        } else {
+                                            colors.primary
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(colors.foreground)
+                                        .child(card.service.name.clone()),
+                                )
+                                .when(card.service.kind.is_ai(), |el| {
+                                    el.child(badge("AI", true, cx))
+                                })
+                                .when_some(model_tag, |el, m| el.child(badge(m, false, cx)))
+                                .when(card.loading, |el| {
+                                    el.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(colors.primary)
+                                            .child("生成中…"),
+                                    )
+                                })
+                                .when(!card.loading, |el| {
+                                    el.when_some(card.latency_ms, |el, ms| {
+                                        el.child(
+                                            div()
+                                                .font_family(mono_font.clone())
+                                                .text_size(px(11.0))
+                                                .text_color(faint)
+                                                .child(format!("{}ms", ms)),
+                                        )
+                                    })
+                                }),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("collapse-{}", idx)))
+                                .xsmall()
+                                .ghost()
+                                .icon(if card.collapsed {
+                                    IconName::ChevronRight
+                                } else {
+                                    IconName::ChevronDown
+                                })
+                                .tooltip(if card.collapsed { "展开结果" } else { "收起结果" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if let Some(c) = this.cards.get_mut(idx) {
+                                        c.collapsed = !c.collapsed;
+                                        cx.notify();
+                                    }
+                                })),
+                        ),
+                )
+                // Card Body + Inset Hairline Footer
+                .when(!card.collapsed, |el| {
+                    el.child(div().h(px(1.0)).mx(px(14.0)).bg(hairline))
+                        .child(div().px(px(14.0)).py(px(11.0)).child(body_el))
+                        .child(div().h(px(1.0)).mx(px(14.0)).bg(hairline))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .px(px(10.0))
+                                .py(px(5.0))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(4.0))
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "tts-res-{}",
+                                                idx
+                                            )))
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(IconName::Bell)
+                                            .label("朗读")
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                if !out_for_tts.is_empty() {
+                                                    tts::speak(&out_for_tts, &tts_lang);
+                                                    this.is_speaking = true;
+                                                    toast_info(window, cx, "正在朗读译文");
+                                                    cx.notify();
+                                                }
+                                            })),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "copy-res-{}",
+                                                idx
+                                            )))
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(
+                                                Icon::new(if is_copied {
+                                                    IconName::Check
+                                                } else {
+                                                    IconName::Copy
+                                                })
+                                                .text_color(if is_copied {
+                                                    colors.success
+                                                } else {
+                                                    colors.muted_foreground
+                                                }),
+                                            )
+                                            .label(if is_copied { "已复制" } else { "复制" })
+                                            .tooltip(format!("复制译文 (Ctrl+{})", idx + 1))
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.copy_card_result(idx, window, cx);
+                                            })),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .when(char_count > 0, |el| {
+                                            el.child(
+                                                div()
+                                                    .font_family(mono_font.clone())
+                                                    .text_size(px(11.0))
+                                                    .text_color(faint)
+                                                    .child(format!("{} 字", char_count)),
+                                            )
+                                        })
+                                        .when(idx < 9, |el| {
+                                            el.child(kbd_chip(
+                                                format!("Ctrl+{}", idx + 1),
+                                                false,
+                                                cx,
+                                            ))
+                                        }),
+                                ),
+                        )
+                });
+            result_cards.push(card_el);
+        }
+
+        div()
+            .id("translate-window-root")
+            .relative()
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(canvas_bg)
+            .text_color(colors.foreground)
+            .on_key_down(cx.listener(Self::handle_key_down))
+            // Integrated Pebrel Frameless Title Bar
+            .child(
+                TitleBar::new()
+                    .h(px(38.0))
+                    .bg(canvas_bg)
+                    .border_b_1()
+                    .border_color(hairline)
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .justify_between()
-                            .px(px(10.0))
-                            .py(px(6.0))
-                            .border_t_1()
-                            .border_color(theme.border)
+                            .w_full()
+                            .pr(px(8.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(4.0))
+                                    .gap(px(7.0))
                                     .child(
-                                        Button::new("src-speak")
-                                            .small()
-                                            .ghost()
-                                            .label("朗读")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let txt = this.source_input.read(cx).value().to_string();
-                                                if !txt.trim().is_empty() {
-                                                    let lang = if this.source_lang != "auto" {
-                                                        this.source_lang.clone()
-                                                    } else if !this.detected_lang.is_empty() {
-                                                        this.detected_lang.clone()
-                                                    } else {
-                                                        lang_detect::detect_language(&txt).to_string()
-                                                    };
-                                                    tts::speak(&txt, &lang);
-                                                    this.is_speaking = true;
-                                                    this.copied_hint = Some("正在朗读原文".to_string());
-                                                    cx.notify();
-                                                }
-                                            })),
+                                        div()
+                                            .size(px(7.0))
+                                            .rounded_full()
+                                            .bg(colors.primary),
                                     )
                                     .child(
-                                        Button::new("src-copy")
-                                            .small()
-                                            .ghost()
-                                            .label("复制")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                let txt = this.source_input.read(cx).value().to_string();
-                                                let _ = copy_to_clipboard(&txt);
-                                                this.copied_hint = Some("已复制原文".to_string());
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("src-newline")
-                                            .small()
-                                            .ghost()
-                                            .label("去换行")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                let txt = this.source_input.read(cx).value().to_string();
-                                                let cleaned = clean_newlines(&txt);
-                                                this.source_input.update(cx, |s, cx| {
-                                                    s.set_value(cleaned.clone(), window, cx);
-                                                });
-                                                this.run_translation(cleaned, cx);
-                                            })),
-                                    )
-                                    .child(
-                                        Button::new("src-clear")
-                                            .small()
-                                            .ghost()
-                                            .label("清空")
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                tts::stop();
-                                                this.is_speaking = false;
-                                                this.source_input.update(cx, |s, cx| {
-                                                    s.set_value("", window, cx);
-                                                });
-                                                this.cards.clear();
-                                                this.detected_lang.clear();
-                                                cx.notify();
-                                            })),
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(colors.foreground)
+                                            .child("Pot GPUI"),
                                     )
                                     .when_some(detected_label, |el, lang| {
                                         el.child(badge(lang, true, cx))
                                     }),
                             )
                             .child(
-                                Button::new("do-translate")
-                                    .small()
-                                    .primary()
-                                    .label("翻译")
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let txt = this.source_input.read(cx).value().to_string();
-                                        this.run_translation(txt, cx);
-                                    })),
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(2.0))
+                                    .when(self.is_speaking, |el| {
+                                        el.child(
+                                            Button::new("stop-tts-btn")
+                                                .xsmall()
+                                                .ghost()
+                                                .icon(IconName::Close)
+                                                .label("停止朗读")
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    tts::stop();
+                                                    this.is_speaking = false;
+                                                    toast_info(window, cx, "已停止朗读");
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    })
+                                    .child(
+                                        Button::new("toggle-md-btn")
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(
+                                                Icon::new(if render_md {
+                                                    IconName::BookOpen
+                                                } else {
+                                                    IconName::File
+                                                })
+                                                .text_color(if render_md {
+                                                    colors.primary
+                                                } else {
+                                                    colors.muted_foreground
+                                                }),
+                                            )
+                                            .tooltip(if render_md {
+                                                "当前：Markdown 原生渲染（点击切换纯文本）"
+                                            } else {
+                                                "当前：纯文本视图（点击切换 Markdown 渲染）"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.render_markdown = !this.render_markdown;
+                                                let md = this.render_markdown;
+                                                this.config.update(|c| c.render_markdown = md);
+                                                toast_info(
+                                                    window,
+                                                    cx,
+                                                    if md {
+                                                        "已切换为原生 Markdown 渲染"
+                                                    } else {
+                                                        "已切换为纯文本显示"
+                                                    },
+                                                );
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("quick-ocr-btn")
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(IconName::Frame)
+                                            .tooltip("框选截图 OCR 翻译")
+                                            .on_click(|_, _, _| {
+                                                emit(AppEvent::OcrTranslate {
+                                                    translate_after: true,
+                                                });
+                                            }),
+                                    )
+                                    .child(
+                                        Button::new("pin-window-btn")
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(
+                                                Icon::new(if self.pinned {
+                                                    IconName::Star
+                                                } else {
+                                                    IconName::StarOff
+                                                })
+                                                .text_color(if self.pinned {
+                                                    colors.primary
+                                                } else {
+                                                    colors.muted_foreground
+                                                }),
+                                            )
+                                            .tooltip(if self.pinned {
+                                                "已置顶（点击取消置顶）"
+                                            } else {
+                                                "置顶窗口（失焦不自动关闭）"
+                                            })
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.pinned = !this.pinned;
+                                                set_window_always_on_top(window, this.pinned);
+                                                toast_info(
+                                                    window,
+                                                    cx,
+                                                    if this.pinned {
+                                                        "浮窗已置顶"
+                                                    } else {
+                                                        "已取消置顶"
+                                                    },
+                                                );
+                                                cx.notify();
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("open-settings-btn")
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(IconName::Settings)
+                                            .tooltip("打开偏好设置")
+                                            .on_click(|_, _, _| emit(AppEvent::OpenConfig)),
+                                    ),
                             ),
                     ),
             )
-            // Language Bar
+            // Body Content
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .rounded(px(10.0))
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(theme.border)
-                    .child(
-                        Button::new("src-lang-btn")
-                            .small()
-                            .ghost()
-                            .label(language_display_name(&self.source_lang))
-                            .on_click(cx.listener(|this, _, _, cx| this.cycle_source_lang(cx))),
-                    )
-                    .child(
-                        Button::new("swap-lang-btn")
-                            .small()
-                            .ghost()
-                            .label("⇄")
-                            .on_click(cx.listener(|this, _, _, cx| this.swap_languages(cx))),
-                    )
-                    .child(
-                        Button::new("tgt-lang-btn")
-                            .small()
-                            .ghost()
-                            .label(language_display_name(&self.target_lang))
-                            .on_click(cx.listener(|this, _, _, cx| this.cycle_target_lang(cx))),
-                    ),
-            )
-            // Concurrent Streaming Result Cards
-            .child(
-                div()
-                    .id("results-scroll")
                     .flex_1()
-                    .overflow_y_scroll()
+                    .min_h_0()
                     .flex()
                     .flex_col()
-                    .gap(px(8.0))
-                    .children(self.cards.iter().enumerate().map(|(idx, card)| {
-                        let out_for_copy = card.output.clone();
-                        let out_for_tts = card.output.clone();
-                        let tts_lang = target_tts_lang.clone();
-                        let model_tag = if card.service.kind.is_ai() && !card.service.model.is_empty()
-                        {
-                            Some(card.service.model.clone())
-                        } else {
-                            None
-                        };
-
-                        div()
-                            .flex()
-                            .flex_col()
-                            .rounded(px(12.0))
-                            .bg(theme.background)
-                            .border_1()
-                            .border_color(theme.border)
+                    .p(px(14.0))
+                    .gap(px(10.0))
+                    // Elevated Source Input Card
+                    .child(
+                        pebrel_card(cx)
                             .overflow_hidden()
-                            // Card header
+                            .child(
+                                div()
+                                    .px(px(12.0))
+                                    .pt(px(10.0))
+                                    .pb(px(6.0))
+                                    .child(
+                                        Input::new(&self.source_input)
+                                            .appearance(false)
+                                            .focus_bordered(false),
+                                    ),
+                            )
+                            .child(div().h(px(1.0)).mx(px(12.0)).bg(hairline))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .px(px(12.0))
-                                    .py(px(7.0))
-                                    .bg(theme.secondary.opacity(0.6))
-                                    .border_b_1()
-                                    .border_color(theme.border)
+                                    .px(px(10.0))
+                                    .py(px(6.0))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(6.0))
+                                            .gap(px(2.0))
                                             .child(
-                                                div()
-                                                    .text_sm()
-                                                    .child(card.service.name.clone()),
+                                                Button::new("src-speak")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(IconName::Bell)
+                                                    .tooltip("朗读原文")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        let txt = this
+                                                            .source_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string();
+                                                        if !txt.trim().is_empty() {
+                                                            let lang = if this.source_lang != "auto"
+                                                            {
+                                                                this.source_lang.clone()
+                                                            } else if !this.detected_lang.is_empty()
+                                                            {
+                                                                this.detected_lang.clone()
+                                                            } else {
+                                                                lang_detect::detect_language(&txt)
+                                                                    .to_string()
+                                                            };
+                                                            tts::speak(&txt, &lang);
+                                                            this.is_speaking = true;
+                                                            toast_info(window, cx, "正在朗读原文");
+                                                            cx.notify();
+                                                        }
+                                                    })),
                                             )
-                                            .when(card.service.kind.is_ai(), |el| {
-                                                el.child(badge("AI", true, cx))
-                                            })
-                                            .when_some(model_tag, |el, m| {
-                                                el.child(badge(m, false, cx))
-                                            })
-                                            .when(card.loading, |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(theme.primary)
-                                                        .child("生成中…"),
-                                                )
-                                            }),
+                                            .child(
+                                                Button::new("src-copy")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(
+                                                        Icon::new(if source_copied {
+                                                            IconName::Check
+                                                        } else {
+                                                            IconName::Copy
+                                                        })
+                                                        .text_color(if source_copied {
+                                                            colors.success
+                                                        } else {
+                                                            colors.muted_foreground
+                                                        }),
+                                                    )
+                                                    .tooltip("复制原文")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        let txt = this
+                                                            .source_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string();
+                                                        if !txt.trim().is_empty()
+                                                            && copy_to_clipboard(&txt).is_ok()
+                                                        {
+                                                            this.source_copy
+                                                                .update(cx, |fb, cx| fb.mark_copied(cx));
+                                                            toast_success(window, cx, "已复制原文");
+                                                        }
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("src-newline")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(IconName::Replace)
+                                                    .label("去换行")
+                                                    .tooltip("移除 PDF 断行与连字符并重新翻译")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        let txt = this
+                                                            .source_input
+                                                            .read(cx)
+                                                            .value()
+                                                            .to_string();
+                                                        let cleaned = clean_newlines(&txt);
+                                                        this.source_input.update(cx, |s, cx| {
+                                                            s.set_value(
+                                                                cleaned.clone(),
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                        this.run_translation(cleaned, cx);
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new("src-clear")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(IconName::Delete)
+                                                    .tooltip("清空原文与结果")
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        tts::stop();
+                                                        this.is_speaking = false;
+                                                        this.source_input.update(cx, |s, cx| {
+                                                            s.set_value("", window, cx);
+                                                        });
+                                                        this.cards.clear();
+                                                        this.detected_lang.clear();
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     )
                                     .child(
-                                        Button::new(SharedString::from(format!("collapse-{}", idx)))
+                                        Button::new("do-translate")
                                             .small()
-                                            .ghost()
-                                            .label(if card.collapsed { "展开" } else { "收起" })
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(c) = this.cards.get_mut(idx) {
-                                                    c.collapsed = !c.collapsed;
-                                                    cx.notify();
-                                                }
+                                            .primary()
+                                            .label("翻译")
+                                            .tooltip("执行并发翻译 (Ctrl+Enter)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let txt = this
+                                                    .source_input
+                                                    .read(cx)
+                                                    .value()
+                                                    .to_string();
+                                                this.run_translation(txt, cx);
                                             })),
                                     ),
-                            )
-                            // Card body
-                            .when(!card.collapsed, |el| {
+                            ),
+                    )
+                    // Sleek Language Pill Bar
+                    .child(
+                        pebrel_card(cx)
+                            .px(px(10.0))
+                            .py(px(5.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .id("src-lang-pill")
+                                            .flex_1()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .py(px(4.0))
+                                            .rounded(px(7.0))
+                                            .cursor_pointer()
+                                            .text_sm()
+                                            .text_color(colors.foreground)
+                                            .hover(move |s| s.bg(hover_bg))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cycle_source_lang(cx);
+                                            }))
+                                            .child(language_display_name(&self.source_lang)),
+                                    )
+                                    .child(
+                                        Button::new("swap-lang-btn")
+                                            .xsmall()
+                                            .ghost()
+                                            .label("⇄")
+                                            .tooltip("互换语言 (Ctrl+Shift+S)")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.swap_languages(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("tgt-lang-pill")
+                                            .flex_1()
+                                            .flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .gap(px(5.0))
+                                            .py(px(4.0))
+                                            .rounded(px(7.0))
+                                            .cursor_pointer()
+                                            .text_sm()
+                                            .text_color(colors.foreground)
+                                            .hover(move |s| s.bg(hover_bg))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.cycle_target_lang(cx);
+                                            }))
+                                            .child(language_display_name(&self.target_lang))
+                                            .when(auto_switched_target, |el| {
+                                                el.child(badge(
+                                                    format!(
+                                                        "→ {}",
+                                                        language_display_name(
+                                                            &self.effective_target
+                                                        )
+                                                    ),
+                                                    true,
+                                                    cx,
+                                                ))
+                                            }),
+                                    ),
+                            ),
+                    )
+                    // Scrollable Streaming Results Area
+                    .child(
+                        div()
+                            .id("results-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .flex()
+                            .flex_col()
+                            .gap(px(10.0))
+                            .pb(px(8.0))
+                            .when(result_cards.is_empty(), |el| {
                                 el.child(
                                     div()
-                                        .px(px(12.0))
-                                        .py(px(10.0))
-                                        .text_sm()
-                                        .child(if let Some(err) = &card.error {
-                                            div()
-                                                .p(px(8.0))
-                                                .rounded(px(8.0))
-                                                .bg(theme.danger.opacity(0.1))
-                                                .border_1()
-                                                .border_color(theme.danger.opacity(0.3))
-                                                .text_color(theme.danger)
-                                                .text_xs()
-                                                .child(err.clone())
-                                        } else if card.output.is_empty() && card.loading {
-                                            div()
-                                                .text_color(theme.muted_foreground)
-                                                .child("正在请求翻译…")
-                                        } else {
-                                            div().child(card.output.clone())
-                                        }),
-                                )
-                                .child(
-                                    div()
                                         .flex()
+                                        .flex_col()
                                         .items_center()
-                                        .gap(px(4.0))
-                                        .px(px(10.0))
-                                        .py(px(5.0))
-                                        .border_t_1()
-                                        .border_color(theme.border)
+                                        .justify_center()
+                                        .py(px(36.0))
+                                        .gap(px(6.0))
                                         .child(
-                                            Button::new(SharedString::from(format!("tts-res-{}", idx)))
-                                                .small()
-                                                .ghost()
-                                                .label("朗读")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if !out_for_tts.is_empty() {
-                                                        tts::speak(&out_for_tts, &tts_lang);
-                                                        this.is_speaking = true;
-                                                        this.copied_hint = Some("正在朗读译文".to_string());
-                                                        cx.notify();
-                                                    }
-                                                })),
+                                            Icon::new(IconName::Globe)
+                                                .size(px(22.0))
+                                                .text_color(faint),
                                         )
                                         .child(
-                                            Button::new(SharedString::from(format!("copy-res-{}", idx)))
-                                                .small()
-                                                .ghost()
-                                                .label("复制译文")
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    if !out_for_copy.is_empty() {
-                                                        let _ = copy_to_clipboard(&out_for_copy);
-                                                        this.copied_hint = Some("已复制译文".to_string());
-                                                        cx.notify();
-                                                    }
-                                                })),
+                                            div()
+                                                .text_xs()
+                                                .text_color(faint)
+                                                .child("输入文本按 Ctrl+Enter 翻译，或使用全局快捷键划词 / OCR"),
                                         ),
                                 )
                             })
-                    })),
+                            .children(result_cards),
+                    ),
             )
+            // Pebrel Bottom-Right Floating Toast Layer
+            .children(render_toast_layer(window, cx))
     }
 }

@@ -2,6 +2,7 @@ use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use log::{info, warn};
 use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
 use std::thread;
 
 use crate::config::HotkeyConfig;
@@ -10,42 +11,81 @@ use crate::event::{emit, AppEvent};
 pub struct HotkeyController {
     manager: Option<GlobalHotKeyManager>,
     registered: Vec<HotKey>,
+    active_config: HotkeyConfig,
+    id_map: Arc<RwLock<HashMap<u32, AppEvent>>>,
 }
 
 impl HotkeyController {
     pub fn start(cfg: &HotkeyConfig) -> Self {
+        let id_map = Arc::new(RwLock::new(HashMap::new()));
         let mut ctrl = Self {
             manager: GlobalHotKeyManager::new().ok(),
             registered: Vec::new(),
+            active_config: HotkeyConfig {
+                selection_translate: String::new(),
+                input_translate: String::new(),
+                ocr_translate: String::new(),
+            },
+            id_map: id_map.clone(),
         };
 
-        let mut id_map: HashMap<u32, AppEvent> = HashMap::new();
-        ctrl.register_one(
-            &cfg.selection_translate,
-            AppEvent::SelectionTranslate,
-            &mut id_map,
-        );
-        ctrl.register_one(&cfg.input_translate, AppEvent::InputTranslate, &mut id_map);
-        ctrl.register_one(
-            &cfg.ocr_translate,
-            AppEvent::OcrTranslate {
-                translate_after: true,
-            },
-            &mut id_map,
-        );
+        ctrl.apply_config(cfg);
 
         thread::spawn(move || {
             let rx = GlobalHotKeyEvent::receiver();
             while let Ok(ev) = rx.recv() {
                 if ev.state == HotKeyState::Pressed {
-                    if let Some(app_ev) = id_map.get(&ev.id) {
-                        emit(app_ev.clone());
+                    let event = id_map
+                        .read()
+                        .ok()
+                        .and_then(|map| map.get(&ev.id).cloned());
+                    if let Some(app_ev) = event {
+                        emit(app_ev);
                     }
                 }
             }
         });
 
         ctrl
+    }
+
+    /// Hot-reloads global shortcuts on the main thread when config changes,
+    /// avoiding an application restart.
+    pub fn reload(&mut self, cfg: &HotkeyConfig) -> bool {
+        if &self.active_config == cfg {
+            return false;
+        }
+        self.apply_config(cfg);
+        true
+    }
+
+    fn apply_config(&mut self, cfg: &HotkeyConfig) {
+        if let Some(manager) = &self.manager {
+            if !self.registered.is_empty() {
+                let _ = manager.unregister_all(&self.registered);
+                self.registered.clear();
+            }
+        }
+
+        let mut next_map = HashMap::new();
+        self.register_one(
+            &cfg.selection_translate,
+            AppEvent::SelectionTranslate,
+            &mut next_map,
+        );
+        self.register_one(&cfg.input_translate, AppEvent::InputTranslate, &mut next_map);
+        self.register_one(
+            &cfg.ocr_translate,
+            AppEvent::OcrTranslate {
+                translate_after: true,
+            },
+            &mut next_map,
+        );
+
+        if let Ok(mut guard) = self.id_map.write() {
+            *guard = next_map;
+        }
+        self.active_config = cfg.clone();
     }
 
     fn register_one(
@@ -97,6 +137,51 @@ pub fn parse_hotkey(shortcut: &str) -> Option<HotKey> {
     let code = key_code?;
     let mods_opt = if mods.is_empty() { None } else { Some(mods) };
     Some(HotKey::new(mods_opt, code))
+}
+
+/// Formats a GPUI `Keystroke` captured in the interactive hotkey recorder into
+/// a canonical shortcut string (e.g., `Alt+D`, `Ctrl+Shift+T`).
+pub fn format_gpui_keystroke(ks: &gpui::Keystroke) -> Option<String> {
+    let key_lower = ks.key.trim().to_ascii_lowercase();
+    // Ignore lone modifier keys
+    if matches!(
+        key_lower.as_str(),
+        "" | "control" | "ctrl" | "alt" | "option" | "shift" | "meta" | "super" | "command" | "win"
+    ) {
+        return None;
+    }
+    // Validate that our global-hotkey parser supports this key
+    parse_code(&key_lower)?;
+
+    let mut parts: Vec<String> = Vec::new();
+    if ks.modifiers.control {
+        parts.push("Ctrl".to_string());
+    }
+    if ks.modifiers.alt {
+        parts.push("Alt".to_string());
+    }
+    if ks.modifiers.shift {
+        parts.push("Shift".to_string());
+    }
+    if ks.modifiers.platform {
+        #[cfg(target_os = "macos")]
+        parts.push("Cmd".to_string());
+        #[cfg(not(target_os = "macos"))]
+        parts.push("Win".to_string());
+    }
+    // Require at least one modifier unless it's a function key (F1..F12)
+    let is_fn_key = key_lower.starts_with('f') && key_lower.len() >= 2 && key_lower[1..].chars().all(|c| c.is_ascii_digit());
+    if parts.is_empty() && !is_fn_key {
+        return None;
+    }
+
+    let key_display = if key_lower == "space" {
+        "Space".to_string()
+    } else {
+        key_lower.to_ascii_uppercase()
+    };
+    parts.push(key_display);
+    Some(parts.join("+"))
 }
 
 fn parse_code(token: &str) -> Option<Code> {
