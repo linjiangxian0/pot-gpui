@@ -17,12 +17,13 @@ use crate::services::{
 use crate::storage::history::HistoryStore;
 use crate::system::{copy_to_clipboard, lang_detect, runtime, set_window_always_on_top, tts};
 use crate::ui::theme::{
-    apply_theme, faint_ink, neutral_hover, pebrel_card, settings_hairline, settings_surfaces,
+    accent_text, apply_theme, faint_ink, neutral_hover, pebrel_card, rgba_hsla, settings_hairline,
+    settings_surfaces, TEXT_BODY, TEXT_BRAND, TEXT_LEAD, TEXT_META,
 };
 use crate::ui::widgets::{
     render_toast_layer, toast_info, toast_success, CopyFeedback,
 };
-use crate::ui::{badge, kbd_chip};
+use crate::ui::kbd_chip;
 
 struct EngineResultCard {
     service: ServiceInstance,
@@ -443,6 +444,12 @@ impl TranslateWindow {
             return;
         }
 
+        // Ctrl+, / Cmd+, opens Settings (`settings.md › Best practices`)
+        if (mods.control || mods.platform) && !mods.alt && !mods.shift && key == "," {
+            emit(AppEvent::OpenConfig);
+            return;
+        }
+
         // Ctrl+Shift+S swaps languages
         if (mods.control || mods.platform) && mods.shift && key.eq_ignore_ascii_case("s") {
             self.swap_languages(cx);
@@ -477,11 +484,18 @@ fn clean_newlines(s: &str) -> String {
 impl Render for TranslateWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
-        let mono_font = cx.theme().mono_font_family.clone();
         let (_sidebar_bg, canvas_bg) = settings_surfaces(cx);
         let hairline = settings_hairline(cx);
         let faint = faint_ink(cx);
         let hover_bg = neutral_hover(cx);
+        let accent_fg = accent_text(cx);
+        let is_dark = cx.theme().is_dark();
+        let active_pill_bg = colors.primary.opacity(if is_dark { 0.20 } else { 0.12 });
+        let lang_strip_bg = if is_dark {
+            rgba_hsla([118, 118, 128, 56])
+        } else {
+            rgba_hsla([118, 118, 128, 28])
+        };
 
         let detected_label = if self.detected_lang.is_empty() {
             None
@@ -509,12 +523,29 @@ impl Render for TranslateWindow {
                 None
             };
 
+            let meta_line = {
+                let mut parts: Vec<String> = Vec::new();
+                if card.service.kind.is_ai() {
+                    if let Some(m) = &model_tag {
+                        parts.push(m.clone());
+                    } else {
+                        parts.push("AI".to_string());
+                    }
+                }
+                if !card.loading {
+                    if let Some(ms) = card.latency_ms {
+                        parts.push(format!("{}ms", ms));
+                    }
+                }
+                parts.join(" · ")
+            };
+
             let body_el = if let Some(err) = &card.error {
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap(px(8.0))
+                    .gap(px(10.0))
                     .p(px(10.0))
                     .rounded(px(8.0))
                     .bg(colors.danger.opacity(0.10))
@@ -523,9 +554,21 @@ impl Render for TranslateWindow {
                     .child(
                         div()
                             .flex_1()
-                            .text_xs()
-                            .text_color(colors.danger)
-                            .child(err.clone()),
+                            .flex()
+                            .items_center()
+                            .gap(px(7.0))
+                            .child(
+                                Icon::new(IconName::CircleX)
+                                    .size(px(14.0))
+                                    .text_color(colors.danger),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(px(TEXT_META))
+                                    .text_color(colors.danger)
+                                    .child(err.clone()),
+                            ),
                     )
                     .child(
                         Button::new(SharedString::from(format!("retry-card-{}", idx)))
@@ -542,13 +585,14 @@ impl Render for TranslateWindow {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(6.0))
-                    .text_sm()
+                    .gap(px(7.0))
+                    .py(px(4.0))
+                    .text_size(px(TEXT_BODY))
                     .text_color(colors.muted_foreground)
                     .child(
                         Icon::new(IconName::LoaderCircle)
                             .size(px(14.0))
-                            .text_color(colors.primary),
+                            .text_color(accent_fg),
                     )
                     .child("正在请求翻译…")
                     .into_any_element()
@@ -556,8 +600,8 @@ impl Render for TranslateWindow {
                 let md_id = SharedString::from(format!("tr-md-{}-{}", self.generation, idx));
                 div()
                     .w_full()
-                    .text_sm()
-                    .line_height(relative(1.6))
+                    .text_size(px(TEXT_LEAD))
+                    .line_height(relative(1.65))
                     .child(
                         TextView::markdown(md_id, card.output.clone(), window, cx)
                             .selectable(true),
@@ -566,8 +610,8 @@ impl Render for TranslateWindow {
             } else {
                 div()
                     .w_full()
-                    .text_sm()
-                    .line_height(relative(1.6))
+                    .text_size(px(TEXT_LEAD))
+                    .line_height(relative(1.65))
                     .text_color(colors.foreground)
                     .child(card.output.clone())
                     .into_any_element()
@@ -575,60 +619,56 @@ impl Render for TranslateWindow {
 
             let card_el = pebrel_card(cx)
                 .overflow_hidden()
-                // Card Header
+                // Clean Typographic Card Header (zero decorative pills or static dots)
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .px(px(14.0))
-                        .py(px(8.0))
+                        .px(px(16.0))
+                        .py(px(10.0))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
-                                .gap(px(7.0))
+                                .gap(px(8.0))
+                                .when(card.error.is_some(), |el| {
+                                    el.child(
+                                        Icon::new(IconName::CircleX)
+                                            .size(px(14.0))
+                                            .text_color(colors.danger),
+                                    )
+                                })
+                                .when(card.loading && card.error.is_none(), |el| {
+                                    el.child(
+                                        Icon::new(IconName::LoaderCircle)
+                                            .size(px(14.0))
+                                            .text_color(accent_fg),
+                                    )
+                                })
                                 .child(
                                     div()
-                                        .size(px(6.0))
-                                        .rounded_full()
-                                        .bg(if card.error.is_some() {
-                                            colors.danger
-                                        } else if card.loading {
-                                            colors.warning
-                                        } else {
-                                            colors.primary
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(TEXT_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(colors.foreground)
                                         .child(card.service.name.clone()),
                                 )
-                                .when(card.service.kind.is_ai(), |el| {
-                                    el.child(badge("AI", true, cx))
+                                .when(!meta_line.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(TEXT_META))
+                                            .text_color(faint)
+                                            .child(meta_line),
+                                    )
                                 })
-                                .when_some(model_tag, |el, m| el.child(badge(m, false, cx)))
                                 .when(card.loading, |el| {
                                     el.child(
                                         div()
-                                            .text_xs()
-                                            .text_color(colors.primary)
+                                            .text_size(px(TEXT_META))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(accent_fg)
                                             .child("生成中…"),
                                     )
-                                })
-                                .when(!card.loading, |el| {
-                                    el.when_some(card.latency_ms, |el, ms| {
-                                        el.child(
-                                            div()
-                                                .font_family(mono_font.clone())
-                                                .text_size(px(11.0))
-                                                .text_color(faint)
-                                                .child(format!("{}ms", ms)),
-                                        )
-                                    })
                                 }),
                         )
                         .child(
@@ -649,23 +689,23 @@ impl Render for TranslateWindow {
                                 })),
                         ),
                 )
-                // Card Body + Inset Hairline Footer
+                // Card Body + Clean Airy Action Bar (single hairline)
                 .when(!card.collapsed, |el| {
-                    el.child(div().h(px(1.0)).mx(px(14.0)).bg(hairline))
-                        .child(div().px(px(14.0)).py(px(11.0)).child(body_el))
-                        .child(div().h(px(1.0)).mx(px(14.0)).bg(hairline))
+                    el.child(div().h(px(1.0)).mx(px(16.0)).bg(hairline))
+                        .child(div().px(px(16.0)).pt(px(12.0)).pb(px(10.0)).child(body_el))
                         .child(
                             div()
                                 .flex()
                                 .items_center()
                                 .justify_between()
-                                .px(px(10.0))
-                                .py(px(5.0))
+                                .px(px(12.0))
+                                .pb(px(8.0))
+                                .pt(px(2.0))
                                 .child(
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(4.0))
+                                        .gap(px(6.0))
                                         .child(
                                             Button::new(SharedString::from(format!(
                                                 "tts-res-{}",
@@ -714,12 +754,11 @@ impl Render for TranslateWindow {
                                     div()
                                         .flex()
                                         .items_center()
-                                        .gap(px(6.0))
+                                        .gap(px(8.0))
                                         .when(char_count > 0, |el| {
                                             el.child(
                                                 div()
-                                                    .font_family(mono_font.clone())
-                                                    .text_size(px(11.0))
+                                                    .text_size(px(TEXT_META))
                                                     .text_color(faint)
                                                     .child(format!("{} 字", char_count)),
                                             )
@@ -746,10 +785,10 @@ impl Render for TranslateWindow {
             .bg(canvas_bg)
             .text_color(colors.foreground)
             .on_key_down(cx.listener(Self::handle_key_down))
-            // Integrated Pebrel Frameless Title Bar
+            // Apple HIG Integrated Frameless Title Bar
             .child(
                 TitleBar::new()
-                    .h(px(38.0))
+                    .h(px(40.0))
                     .bg(canvas_bg)
                     .border_b_1()
                     .border_color(hairline)
@@ -764,29 +803,29 @@ impl Render for TranslateWindow {
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(7.0))
+                                    .gap(px(8.0))
                                     .child(
                                         div()
-                                            .size(px(7.0))
-                                            .rounded_full()
-                                            .bg(colors.primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(TEXT_BRAND))
+                                            .font_weight(FontWeight::BOLD)
                                             .text_color(colors.foreground)
                                             .child("Pot GPUI"),
                                     )
                                     .when_some(detected_label, |el, lang| {
-                                        el.child(badge(lang, true, cx))
+                                        el.child(
+                                            div()
+                                                .text_size(px(TEXT_META))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(accent_fg)
+                                                .child(format!("· {}", lang)),
+                                        )
                                     }),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(2.0))
+                                    .gap(px(4.0))
                                     .when(self.is_speaking, |el| {
                                         el.child(
                                             Button::new("stop-tts-btn")
@@ -803,41 +842,46 @@ impl Render for TranslateWindow {
                                         )
                                     })
                                     .child(
-                                        Button::new("toggle-md-btn")
-                                            .xsmall()
-                                            .ghost()
-                                            .icon(
-                                                Icon::new(if render_md {
-                                                    IconName::BookOpen
-                                                } else {
-                                                    IconName::File
-                                                })
-                                                .text_color(if render_md {
-                                                    colors.primary
-                                                } else {
-                                                    colors.muted_foreground
-                                                }),
-                                            )
-                                            .tooltip(if render_md {
-                                                "当前：Markdown 原生渲染（点击切换纯文本）"
-                                            } else {
-                                                "当前：纯文本视图（点击切换 Markdown 渲染）"
-                                            })
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.render_markdown = !this.render_markdown;
-                                                let md = this.render_markdown;
-                                                this.config.update(|c| c.render_markdown = md);
-                                                toast_info(
-                                                    window,
-                                                    cx,
-                                                    if md {
-                                                        "已切换为原生 Markdown 渲染"
+                                        div()
+                                            .rounded(px(7.0))
+                                            .when(render_md, |d| d.bg(active_pill_bg))
+                                            .child(
+                                                Button::new("toggle-md-btn")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(
+                                                        Icon::new(if render_md {
+                                                            IconName::BookOpen
+                                                        } else {
+                                                            IconName::File
+                                                        })
+                                                        .text_color(if render_md {
+                                                            accent_fg
+                                                        } else {
+                                                            colors.muted_foreground
+                                                        }),
+                                                    )
+                                                    .tooltip(if render_md {
+                                                        "当前：Markdown 原生渲染（点击切换纯文本）"
                                                     } else {
-                                                        "已切换为纯文本显示"
-                                                    },
-                                                );
-                                                cx.notify();
-                                            })),
+                                                        "当前：纯文本视图（点击切换 Markdown 渲染）"
+                                                    })
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.render_markdown = !this.render_markdown;
+                                                        let md = this.render_markdown;
+                                                        this.config.update(|c| c.render_markdown = md);
+                                                        toast_info(
+                                                            window,
+                                                            cx,
+                                                            if md {
+                                                                "已切换为原生 Markdown 渲染"
+                                                            } else {
+                                                                "已切换为纯文本显示"
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     )
                                     .child(
                                         Button::new("quick-ocr-btn")
@@ -852,47 +896,52 @@ impl Render for TranslateWindow {
                                             }),
                                     )
                                     .child(
-                                        Button::new("pin-window-btn")
-                                            .xsmall()
-                                            .ghost()
-                                            .icon(
-                                                Icon::new(if self.pinned {
-                                                    IconName::Star
-                                                } else {
-                                                    IconName::StarOff
-                                                })
-                                                .text_color(if self.pinned {
-                                                    colors.primary
-                                                } else {
-                                                    colors.muted_foreground
-                                                }),
-                                            )
-                                            .tooltip(if self.pinned {
-                                                "已置顶（点击取消置顶）"
-                                            } else {
-                                                "置顶窗口（失焦不自动关闭）"
-                                            })
-                                            .on_click(cx.listener(|this, _, window, cx| {
-                                                this.pinned = !this.pinned;
-                                                set_window_always_on_top(window, this.pinned);
-                                                toast_info(
-                                                    window,
-                                                    cx,
-                                                    if this.pinned {
-                                                        "浮窗已置顶"
+                                        div()
+                                            .rounded(px(7.0))
+                                            .when(self.pinned, |d| d.bg(active_pill_bg))
+                                            .child(
+                                                Button::new("pin-window-btn")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(
+                                                        Icon::new(if self.pinned {
+                                                            IconName::Star
+                                                        } else {
+                                                            IconName::StarOff
+                                                        })
+                                                        .text_color(if self.pinned {
+                                                            accent_fg
+                                                        } else {
+                                                            colors.muted_foreground
+                                                        }),
+                                                    )
+                                                    .tooltip(if self.pinned {
+                                                        "已置顶（点击取消置顶）"
                                                     } else {
-                                                        "已取消置顶"
-                                                    },
-                                                );
-                                                cx.notify();
-                                            })),
+                                                        "置顶窗口（失焦不自动关闭）"
+                                                    })
+                                                    .on_click(cx.listener(|this, _, window, cx| {
+                                                        this.pinned = !this.pinned;
+                                                        set_window_always_on_top(window, this.pinned);
+                                                        toast_info(
+                                                            window,
+                                                            cx,
+                                                            if this.pinned {
+                                                                "浮窗已置顶"
+                                                            } else {
+                                                                "已取消置顶"
+                                                            },
+                                                        );
+                                                        cx.notify();
+                                                    })),
+                                            ),
                                     )
                                     .child(
                                         Button::new("open-settings-btn")
                                             .xsmall()
                                             .ghost()
                                             .icon(IconName::Settings)
-                                            .tooltip("打开偏好设置")
+                                            .tooltip("偏好设置 (Ctrl+,)")
                                             .on_click(|_, _, _| emit(AppEvent::OpenConfig)),
                                     ),
                             ),
@@ -928,13 +977,13 @@ impl Render for TranslateWindow {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .px(px(10.0))
-                                    .py(px(6.0))
+                                    .px(px(12.0))
+                                    .py(px(7.0))
                                     .child(
                                         div()
                                             .flex()
                                             .items_center()
-                                            .gap(px(2.0))
+                                            .gap(px(4.0))
                                             .child(
                                                 Button::new("src-speak")
                                                     .xsmall()
@@ -1044,7 +1093,7 @@ impl Render for TranslateWindow {
                                             .small()
                                             .primary()
                                             .label("翻译")
-                                            .tooltip("执行并发翻译 (Ctrl+Enter)")
+                                            .tooltip("翻译 (Ctrl+Enter)")
                                             .on_click(cx.listener(|this, _, _, cx| {
                                                 let txt = this
                                                     .source_input
@@ -1056,27 +1105,31 @@ impl Render for TranslateWindow {
                                     ),
                             ),
                     )
-                    // Sleek Language Pill Bar
+                    // Recessed Apple-Style Language Capsule Bar (less visual boxiness than 3 stacked cards)
                     .child(
-                        pebrel_card(cx)
-                            .px(px(10.0))
-                            .py(px(5.0))
+                        div()
+                            .w_full()
+                            .p(px(3.0))
+                            .rounded(px(10.0))
+                            .bg(lang_strip_bg)
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
                                     .justify_between()
+                                    .gap(px(4.0))
                                     .child(
                                         div()
                                             .id("src-lang-pill")
                                             .flex_1()
+                                            .h(px(28.0))
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .py(px(4.0))
-                                            .rounded(px(7.0))
+                                            .rounded(px(7.5))
                                             .cursor_pointer()
-                                            .text_sm()
+                                            .text_size(px(TEXT_BODY))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(colors.foreground)
                                             .hover(move |s| s.bg(hover_bg))
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1086,7 +1139,7 @@ impl Render for TranslateWindow {
                                     )
                                     .child(
                                         Button::new("swap-lang-btn")
-                                            .xsmall()
+                                            .small()
                                             .ghost()
                                             .label("⇄")
                                             .tooltip("互换语言 (Ctrl+Shift+S)")
@@ -1098,14 +1151,15 @@ impl Render for TranslateWindow {
                                         div()
                                             .id("tgt-lang-pill")
                                             .flex_1()
+                                            .h(px(28.0))
                                             .flex()
                                             .items_center()
                                             .justify_center()
-                                            .gap(px(5.0))
-                                            .py(px(4.0))
-                                            .rounded(px(7.0))
+                                            .gap(px(6.0))
+                                            .rounded(px(7.5))
                                             .cursor_pointer()
-                                            .text_sm()
+                                            .text_size(px(TEXT_BODY))
+                                            .font_weight(FontWeight::MEDIUM)
                                             .text_color(colors.foreground)
                                             .hover(move |s| s.bg(hover_bg))
                                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1113,16 +1167,18 @@ impl Render for TranslateWindow {
                                             }))
                                             .child(language_display_name(&self.target_lang))
                                             .when(auto_switched_target, |el| {
-                                                el.child(badge(
-                                                    format!(
-                                                        "→ {}",
-                                                        language_display_name(
-                                                            &self.effective_target
-                                                        )
-                                                    ),
-                                                    true,
-                                                    cx,
-                                                ))
+                                                el.child(
+                                                    div()
+                                                        .text_size(px(TEXT_META))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .text_color(accent_fg)
+                                                        .child(format!(
+                                                            "→ {}",
+                                                            language_display_name(
+                                                                &self.effective_target
+                                                            )
+                                                        )),
+                                                )
                                             }),
                                     ),
                             ),
@@ -1136,8 +1192,8 @@ impl Render for TranslateWindow {
                             .overflow_y_scroll()
                             .flex()
                             .flex_col()
-                            .gap(px(10.0))
-                            .pb(px(8.0))
+                            .gap(px(12.0))
+                            .pb(px(10.0))
                             .when(result_cards.is_empty(), |el| {
                                 el.child(
                                     div()
@@ -1145,18 +1201,28 @@ impl Render for TranslateWindow {
                                         .flex_col()
                                         .items_center()
                                         .justify_center()
-                                        .py(px(36.0))
-                                        .gap(px(6.0))
+                                        .py(px(40.0))
+                                        .gap(px(10.0))
                                         .child(
                                             Icon::new(IconName::Globe)
-                                                .size(px(22.0))
+                                                .size(px(24.0))
                                                 .text_color(faint),
                                         )
                                         .child(
                                             div()
-                                                .text_xs()
-                                                .text_color(faint)
-                                                .child("输入文本按 Ctrl+Enter 翻译，或使用全局快捷键划词 / OCR"),
+                                                .text_size(px(TEXT_BODY))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(colors.muted_foreground)
+                                                .child("输入文本开始翻译，或随时呼出划词与截图识别"),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(kbd_chip("Ctrl+Enter 翻译", false, cx))
+                                                .child(kbd_chip("Ctrl+1..9 复制", false, cx))
+                                                .child(kbd_chip("Esc 关闭", false, cx)),
                                         ),
                                 )
                             })

@@ -13,26 +13,7 @@ pub fn apply_theme_preference(pref: ThemePreference, preset: ThemePreset, cx: &m
     theme::apply_theme(pref, preset, None, cx);
 }
 
-/// Low-saturation semantic pill badge following Pebrel's visual restraint.
-pub fn badge(label: impl Into<SharedString>, primary: bool, cx: &App) -> gpui::Div {
-    let t = cx.theme();
-    let (bg, fg) = if primary {
-        (t.primary.opacity(if t.is_dark() { 0.16 } else { 0.12 }), t.primary)
-    } else {
-        (t.secondary, t.muted_foreground)
-    };
-    div()
-        .px(px(7.0))
-        .py(px(2.0))
-        .rounded(px(6.0))
-        .bg(bg)
-        .text_color(fg)
-        .text_xs()
-        .font_weight(FontWeight::MEDIUM)
-        .child(label.into())
-}
-
-/// Monospace keycap chip (for shortcuts like `Alt+D`, `Ctrl+Enter`).
+/// Monospace keycap chip for interactive shortcut capture & keyboard hints.
 pub fn kbd_chip(label: impl Into<SharedString>, active: bool, cx: &App) -> gpui::Div {
     let t = cx.theme();
     let border = if active {
@@ -41,11 +22,11 @@ pub fn kbd_chip(label: impl Into<SharedString>, active: bool, cx: &App) -> gpui:
         theme::settings_hairline(cx)
     };
     let bg = if active {
-        t.primary.opacity(0.14)
+        t.primary.opacity(if t.is_dark() { 0.20 } else { 0.12 })
     } else if t.is_dark() {
-        gpui::white().opacity(0.06)
+        gpui::white().opacity(0.07)
     } else {
-        t.foreground.opacity(0.045)
+        t.foreground.opacity(0.05)
     };
     div()
         .px(px(8.0))
@@ -55,7 +36,12 @@ pub fn kbd_chip(label: impl Into<SharedString>, active: bool, cx: &App) -> gpui:
         .border_color(border)
         .bg(bg)
         .font_family(t.mono_font_family.clone())
-        .text_size(px(12.0))
-        .text_color(if active { t.primary } else { t.foreground })
+        .text_size(px(theme::TEXT_META))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(if active {
+            theme::accent_text(cx)
+        } else {
+            t.foreground
+        })
         .child(label.into())
 }

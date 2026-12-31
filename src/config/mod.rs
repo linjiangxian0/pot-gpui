@@ -22,10 +22,14 @@ impl Default for ThemePreference {
     }
 }
 
-/// Curated low-saturation theme catalog modeled after Pebrel's reviewed palettes.
+/// Curated low-saturation theme catalog with Apple HIG Light/Dark defaults.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ThemePreset {
+    AppleLight,
+    AppleDark,
+    EditorialStone,
+    EditorialInk,
     Nord,
     NordLight,
     WarmSand,
@@ -42,12 +46,16 @@ pub enum ThemePreset {
 
 impl Default for ThemePreset {
     fn default() -> Self {
-        Self::Nord
+        Self::AppleLight
     }
 }
 
 impl ThemePreset {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 16] = [
+        Self::AppleLight,
+        Self::AppleDark,
+        Self::EditorialStone,
+        Self::EditorialInk,
         Self::Nord,
         Self::NordLight,
         Self::WarmSand,
@@ -64,6 +72,10 @@ impl ThemePreset {
 
     pub const fn label(self) -> &'static str {
         match self {
+            Self::AppleLight => "Apple Light",
+            Self::AppleDark => "Apple Dark",
+            Self::EditorialStone => "Editorial Stone",
+            Self::EditorialInk => "Editorial Ink",
             Self::Nord => "Nord",
             Self::NordLight => "Nord Light",
             Self::WarmSand => "Warm Sand",
@@ -90,7 +102,9 @@ impl ThemePreset {
     pub const fn is_light(self) -> bool {
         matches!(
             self,
-            Self::NordLight
+            Self::AppleLight
+                | Self::EditorialStone
+                | Self::NordLight
                 | Self::WarmSand
                 | Self::CatppuccinLatte
                 | Self::BreezeLight
@@ -100,10 +114,13 @@ impl ThemePreset {
         )
     }
 
-    /// Resolve the light/dark sibling of the user's chosen theme family
-    /// (mirrors Pebrel's `for_system_appearance` pairing).
+    /// Resolve the light/dark sibling of the user's chosen theme family.
     pub const fn for_system_appearance(self, is_light: bool) -> Self {
         match (self, is_light) {
+            (Self::AppleLight | Self::AppleDark, true) => Self::AppleLight,
+            (Self::AppleLight | Self::AppleDark, false) => Self::AppleDark,
+            (Self::EditorialStone | Self::EditorialInk, true) => Self::EditorialStone,
+            (Self::EditorialStone | Self::EditorialInk, false) => Self::EditorialInk,
             (Self::Nord | Self::NordLight, true) => Self::NordLight,
             (Self::Nord | Self::NordLight | Self::WarmSand | Self::SilverLight, false) => {
                 Self::Nord
@@ -381,7 +398,7 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             theme: ThemePreference::System,
-            theme_preset: ThemePreset::Nord,
+            theme_preset: ThemePreset::AppleLight,
             density: UiDensity::Standard,
             render_markdown: true,
             server_port: 60828,

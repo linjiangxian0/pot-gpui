@@ -26,14 +26,15 @@ use crate::system::{
 };
 use crate::ui::ai_setup_panel::AiSetupPanel;
 use crate::ui::theme::{
-    active_theme, apply_selected_surface, apply_theme, faint_ink, neutral_hover, pebrel_card,
-    settings_hairline, settings_surfaces, theme_preview_swatch,
+    accent_text, active_theme, apply_selected_surface, apply_theme, faint_ink, neutral_hover,
+    pebrel_card, settings_hairline, settings_surfaces, theme_preview_swatch, TEXT_BODY, TEXT_BRAND,
+    TEXT_LEAD, TEXT_META, TEXT_PANE_TITLE,
 };
 use crate::ui::widgets::{
     desc_styled_text, render_toast_layer, toast_error, toast_info, toast_success, toast_warning,
     FocusUnderline, PebrelSwitch, SegmentedControl,
 };
-use crate::ui::{badge, kbd_chip};
+use crate::ui::kbd_chip;
 
 const SIDEBAR_WIDTH: f32 = 228.0;
 const TITLEBAR_HEIGHT: f32 = 42.0;
@@ -74,6 +75,18 @@ impl ConfigTab {
         }
     }
 
+    const fn subtitle(self) -> &'static str {
+        match self {
+            Self::Services => "管理并发翻译引擎、AI 模型接口与执行优先级",
+            Self::General => "定制外观配色、界面密度与本地 HTTP 扩展端口",
+            Self::Translate => "配置默认语言对、Markdown 渲染与浮窗交互行为",
+            Self::Hotkeys => "点击键帽录制全局热键，修改后立即生效",
+            Self::History => "检索、复用或管理本地保存的翻译记录",
+            Self::Backup => "导出本地 JSON 备份或通过 WebDAV 云端同步配置",
+            Self::About => "查看应用版本信息与本地配置文件位置",
+        }
+    }
+
     const fn group(self) -> &'static str {
         match self {
             Self::Services | Self::General => "核心",
@@ -97,12 +110,12 @@ impl ConfigTab {
     const fn search_terms(self) -> &'static str {
         match self {
             Self::Services => "服务 ai 引擎 模型 provider api key deepseek openai gemini ollama google bing deepl 硅基流动 智谱 通义 kimi 豆包 groq 翻译接口",
-            Self::General => "常规 外观 主题 theme 浅色 深色 跟随系统 nord warm sand catppuccin breeze mint silver slate glass 密度 compact standard 端口 port 60828 snipdo popclip quicker http 插件 pbar 扩展 安装 导出",
+            Self::General => "常规 外观 主题 theme apple editorial stone ink 浅色 深色 跟随系统 nord warm sand catppuccin breeze mint silver slate glass 密度 compact standard 重置 恢复默认 端口 port 60828 snipdo popclip quicker http 插件 pbar 扩展 安装 导出",
             Self::Translate => "翻译 行为 语言 目标语言 第二语言 markdown 渲染 自动复制 copy 换行 pdf 置顶 always on top 失焦 关闭 鼠标 跟随 enter 回车",
             Self::Hotkeys => "全局 快捷键 热键 hotkey shortcut keymap 划词 输入 截图 ocr 录制 alt ctrl shift",
             Self::History => "历史 记录 history sqlite 搜索 译文 原文 清空",
             Self::Backup => "备份 同步 backup sync 导出 导入 json webdav 坚果云 nextcloud alist 云端 恢复",
-            Self::About => "关于 应用 about version 版本 配置文件 路径 rust gpui pebrel",
+            Self::About => "关于 应用 about version 版本 配置文件 路径 rust gpui apple hig",
         }
     }
 }
@@ -120,6 +133,8 @@ pub struct ConfigWindow {
     active_tab: ConfigTab,
     search_origin_tab: Option<ConfigTab>,
     confirm_reset_all: bool,
+    confirm_clear_history: bool,
+    confirm_delete_service: Option<String>,
 
     // Global Pebrel settings search + animated focus underline
     search_input: Entity<InputState>,
@@ -242,6 +257,8 @@ impl ConfigWindow {
             active_tab: ConfigTab::Services,
             search_origin_tab: None,
             confirm_reset_all: false,
+            confirm_clear_history: false,
+            confirm_delete_service: None,
             search_input,
             search_focus: FocusUnderline::default(),
             recording_hotkey: None,
@@ -321,38 +338,60 @@ impl ConfigWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(slot) = self.recording_hotkey else {
-            return;
-        };
-        cx.stop_propagation();
+        if let Some(slot) = self.recording_hotkey {
+            cx.stop_propagation();
 
-        if event.keystroke.key == "escape" {
-            self.recording_hotkey = None;
-            toast_info(window, cx, "已取消快捷键录制");
-            cx.notify();
+            if event.keystroke.key == "escape" {
+                self.recording_hotkey = None;
+                toast_info(window, cx, "已取消快捷键录制");
+                cx.notify();
+                return;
+            }
+
+            if let Some(formatted) = format_gpui_keystroke(&event.keystroke) {
+                let formatted_copy = formatted.clone();
+                self.config.update(|c| match slot {
+                    HotkeySlot::Selection => c.hotkeys.selection_translate = formatted_copy,
+                    HotkeySlot::Input => c.hotkeys.input_translate = formatted_copy,
+                    HotkeySlot::Ocr => c.hotkeys.ocr_translate = formatted_copy,
+                });
+                self.recording_hotkey = None;
+                toast_success(
+                    window,
+                    cx,
+                    format!("快捷键已更新为 {}（已即时生效）", formatted),
+                );
+                cx.notify();
+            }
             return;
         }
 
-        if let Some(formatted) = format_gpui_keystroke(&event.keystroke) {
-            let formatted_copy = formatted.clone();
-            self.config.update(|c| match slot {
-                HotkeySlot::Selection => c.hotkeys.selection_translate = formatted_copy,
-                HotkeySlot::Input => c.hotkeys.input_translate = formatted_copy,
-                HotkeySlot::Ocr => c.hotkeys.ocr_translate = formatted_copy,
-            });
-            self.recording_hotkey = None;
-            toast_success(
-                window,
-                cx,
-                format!("快捷键已更新为 {}（已即时生效）", formatted),
-            );
-            cx.notify();
+        // Esc cancels pending destructive confirmations or closes inline AI editor (`Agency`)
+        if event.keystroke.key == "escape" {
+            let mut changed = false;
+            if self.confirm_reset_all {
+                self.confirm_reset_all = false;
+                changed = true;
+            }
+            if self.confirm_clear_history {
+                self.confirm_clear_history = false;
+                changed = true;
+            }
+            if self.confirm_delete_service.take().is_some() {
+                changed = true;
+            }
+            if !changed && self.ai_editor.take().is_some() {
+                changed = true;
+            }
+            if changed {
+                cx.notify();
+            }
         }
     }
 
-    // ── Pebrel Design Primitives ──────────────────────────────────────────────
+    // ── Apple HIG Grouped Settings Primitives ─────────────────────────────────
 
-    /// Pebrel settings group: muted-semibold title outside above an elevated card,
+    /// Grouped settings card: inset-aligned section header above an elevated card,
     /// with 16px-inset hairline dividers between rows.
     fn card_group(
         &self,
@@ -362,7 +401,6 @@ impl ConfigWindow {
     ) -> AnyElement {
         let theme = cx.theme();
         let divider = settings_hairline(cx);
-        let title_color = theme.muted_foreground.blend(theme.foreground.opacity(0.45));
 
         let mut card = pebrel_card(cx);
         for (ix, row) in rows.into_iter().enumerate() {
@@ -378,11 +416,11 @@ impl ConfigWindow {
             .w_full()
             .child(
                 div()
-                    .pl(px(4.0))
-                    .pb(px(8.0))
-                    .text_size(px(12.5))
+                    .pl(px(14.0))
+                    .pb(px(7.0))
+                    .text_size(px(TEXT_META))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(title_color)
+                    .text_color(theme.muted_foreground)
                     .child(title),
             )
             .child(card)
@@ -448,8 +486,8 @@ impl ConfigWindow {
                     .gap(px(6.0))
                     .child(
                         div()
-                            .text_size(px(13.5))
-                            .font_weight(FontWeight::NORMAL)
+                            .text_size(px(TEXT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(colors.foreground)
                             .group_hover(hover_group.clone(), move |s| s.text_color(title_hover))
                             .child(label),
@@ -459,7 +497,7 @@ impl ConfigWindow {
             .when(!desc.is_empty(), |el| {
                 el.child(
                     div()
-                        .text_size(px(11.5))
+                        .text_size(px(TEXT_META))
                         .text_color(colors.muted_foreground)
                         .group_hover(hover_group.clone(), move |s| s.text_color(detail_hover))
                         .child(desc_styled_text(desc, cx)),
@@ -516,7 +554,7 @@ impl ConfigWindow {
                 div()
                     .px(px(12.0))
                     .py(px(20.0))
-                    .text_xs()
+                    .text_size(px(TEXT_META))
                     .text_color(faint)
                     .child("未找到匹配的设置项"),
             );
@@ -531,7 +569,7 @@ impl ConfigWindow {
                                 .px(px(12.0))
                                 .pt(px(if prev_group.is_some() { 14.0 } else { 4.0 }))
                                 .pb(px(4.0))
-                                .text_size(px(11.0))
+                                .text_size(px(TEXT_META))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(faint)
                                 .child(grp),
@@ -542,18 +580,23 @@ impl ConfigWindow {
 
                 let active = self.active_tab == tab;
                 let fg = colors.foreground;
+                let accent_fg = accent_text(cx);
                 nav_list = nav_list.child(
                     div()
                         .id(SharedString::from(format!("nav-{:?}", tab)))
                         .h(px(34.0))
                         .px(px(10.0))
-                        .rounded(px(7.0))
+                        .rounded(px(8.0))
                         .flex()
                         .items_center()
                         .gap(px(10.0))
                         .cursor_pointer()
-                        .text_size(px(13.5))
-                        .font_weight(FontWeight::NORMAL)
+                        .text_size(px(TEXT_BODY))
+                        .font_weight(if active {
+                            FontWeight::MEDIUM
+                        } else {
+                            FontWeight::NORMAL
+                        })
                         .when(active, |el| {
                             apply_selected_surface(el, false, cx).text_color(fg)
                         })
@@ -565,6 +608,8 @@ impl ConfigWindow {
                             this.active_tab = tab;
                             this.recording_hotkey = None;
                             this.confirm_reset_all = false;
+                            this.confirm_clear_history = false;
+                            this.confirm_delete_service = None;
                             if tab == ConfigTab::History {
                                 this.reload_history(cx);
                             }
@@ -574,7 +619,7 @@ impl ConfigWindow {
                             Icon::new(tab.icon())
                                 .size(px(15.0))
                                 .text_color(if active {
-                                    colors.primary
+                                    accent_fg
                                 } else {
                                     colors.muted_foreground
                                 }),
@@ -593,9 +638,9 @@ impl ConfigWindow {
             .bg(sidebar_bg)
             .px(px(10.0))
             .pt(px(8.0))
-            .pb(px(10.0))
+            .pb(px(12.0))
             .gap(px(8.0))
-            // Frameless Pebrel Search Header with Animated Focus Underline
+            // Frameless Search Header with Animated Focus Underline
             .child(
                 div()
                     .relative()
@@ -625,85 +670,33 @@ impl ConfigWindow {
                     )
                     .child(self.search_focus.render_line(colors.primary)),
             )
-            // Scrollable Navigation Groups
+            // Scrollable Navigation Groups (no critical actions pinned at sidebar bottom per `sidebars.md`)
             .child(nav_list)
-            // Bottom Action Footer
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .pt(px(8.0))
-                    .border_t_1()
-                    .border_color(hairline)
-                    .child(
-                        Button::new("sidebar-open-translate")
-                            .small()
-                            .primary()
-                            .icon(IconName::Globe)
-                            .label("打开翻译浮窗")
-                            .on_click(|_, _, _| emit(AppEvent::InputTranslate)),
-                    )
-                    .child(
-                        Button::new("sidebar-restore-defaults")
-                            .small()
-                            .when(self.confirm_reset_all, |b| b.danger())
-                            .when(!self.confirm_reset_all, |b| b.ghost())
-                            .icon(IconName::Undo2)
-                            .label(if self.confirm_reset_all {
-                                "再次点击确认重置"
-                            } else {
-                                "恢复默认设置"
-                            })
-                            .tooltip("恢复外观、翻译行为与快捷键默认配置（保留 AI 服务与 WebDAV 凭据）")
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                if !this.confirm_reset_all {
-                                    this.confirm_reset_all = true;
-                                    toast_warning(
-                                        window,
-                                        cx,
-                                        "再次点击将恢复默认偏好（保留 AI 凭据与历史）",
-                                    );
-                                    cx.notify();
-                                    return;
-                                }
-                                this.confirm_reset_all = false;
-                                this.config.update(|c| {
-                                    c.reset_preferences_preserving_credentials();
-                                });
-                                let cfg = this.config.get();
-                                this.port_input.update(cx, |s, cx| {
-                                    s.set_value(cfg.server_port.to_string(), window, cx);
-                                });
-                                apply_theme(cfg.theme, cfg.theme_preset, Some(window), cx);
-                                toast_success(window, cx, "已恢复默认偏好设置");
-                                cx.notify();
-                            })),
-                    ),
-            )
     }
 
     // ── Tab 1: Services & AI ──────────────────────────────────────────────────
 
     fn render_services_tab(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let faint = faint_ink(cx);
         let hairline = settings_hairline(cx);
         let cfg = self.config.get();
 
         let mut root = div().flex().flex_col().gap(px(18.0));
 
-        // Quick Add Toolbar Card
+        // Focused Action Bar: single primary CTA + quiet inline built-in engine row (no button wall)
         root = root.child(
             pebrel_card(cx)
                 .px(px(16.0))
-                .py(px(12.0))
+                .py(px(14.0))
+                .gap(px(12.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
                         .flex_wrap()
-                        .gap(px(8.0))
+                        .gap(px(10.0))
                         .child(
                             div()
                                 .flex()
@@ -711,78 +704,85 @@ impl ConfigWindow {
                                 .gap(px(2.0))
                                 .child(
                                     div()
-                                        .text_sm()
-                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_size(px(TEXT_LEAD))
+                                        .font_weight(FontWeight::SEMIBOLD)
                                         .child("添加翻译引擎"),
                                 )
                                 .child(
                                     div()
-                                        .text_xs()
+                                        .text_size(px(TEXT_META))
                                         .text_color(theme.muted_foreground)
-                                        .child("多个已启用引擎将在浮窗中并发流式对照输出"),
+                                        .child("启用多个引擎后，浮窗将并行流式对照输出"),
                                 ),
                         )
                         .child(
+                            Button::new("quick-add-ai-btn")
+                                .small()
+                                .primary()
+                                .icon(IconName::Plus)
+                                .label("添加 AI 引擎")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.open_ai_editor(None, window, cx);
+                                })),
+                        ),
+                )
+                .child(div().h(px(1.0)).w_full().bg(hairline))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .child(
                             div()
-                                .flex()
-                                .items_center()
-                                .flex_wrap()
-                                .gap(px(6.0))
-                                .child(
-                                    Button::new("quick-add-ai-btn")
-                                        .small()
-                                        .primary()
-                                        .icon(IconName::Plus)
-                                        .label("添加 AI 引擎")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_ai_editor(None, window, cx);
-                                        })),
-                                )
-                                .child(
-                                    Button::new("add-google-btn")
-                                        .small()
-                                        .ghost()
-                                        .label("+ 谷歌")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.config.update(|c| {
-                                                c.services.push(ServiceInstance::new_builtin(
-                                                    ServiceKind::GoogleFree,
-                                                ));
-                                            });
-                                            toast_success(window, cx, "已添加谷歌翻译");
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("add-bing-btn")
-                                        .small()
-                                        .ghost()
-                                        .label("+ 必应")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.config.update(|c| {
-                                                c.services.push(ServiceInstance::new_builtin(
-                                                    ServiceKind::BingFree,
-                                                ));
-                                            });
-                                            toast_success(window, cx, "已添加必应翻译");
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("add-deepl-btn")
-                                        .small()
-                                        .ghost()
-                                        .label("+ DeepL")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.config.update(|c| {
-                                                c.services.push(ServiceInstance::new_builtin(
-                                                    ServiceKind::DeepL,
-                                                ));
-                                            });
-                                            toast_success(window, cx, "已添加 DeepL / DeepLX");
-                                            cx.notify();
-                                        })),
-                                ),
+                                .text_size(px(TEXT_META))
+                                .text_color(faint)
+                                .child("快速添加免配置引擎："),
+                        )
+                        .child(
+                            Button::new("add-google-btn")
+                                .xsmall()
+                                .ghost()
+                                .label("谷歌翻译")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.config.update(|c| {
+                                        c.services.push(ServiceInstance::new_builtin(
+                                            ServiceKind::GoogleFree,
+                                        ));
+                                    });
+                                    toast_success(window, cx, "已添加谷歌翻译");
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("add-bing-btn")
+                                .xsmall()
+                                .ghost()
+                                .label("必应翻译")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.config.update(|c| {
+                                        c.services.push(ServiceInstance::new_builtin(
+                                            ServiceKind::BingFree,
+                                        ));
+                                    });
+                                    toast_success(window, cx, "已添加必应翻译");
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("add-deepl-btn")
+                                .xsmall()
+                                .ghost()
+                                .label("DeepL / DeepLX")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.config.update(|c| {
+                                        c.services.push(ServiceInstance::new_builtin(
+                                            ServiceKind::DeepL,
+                                        ));
+                                    });
+                                    toast_success(window, cx, "已添加 DeepL / DeepLX");
+                                    cx.notify();
+                                })),
                         ),
                 ),
         );
@@ -846,6 +846,20 @@ impl ConfigWindow {
                 let svc_for_edit = svc.clone();
                 let is_ai = svc.kind.is_ai();
 
+                let meta_desc = {
+                    let mut parts: Vec<String> = Vec::new();
+                    if is_ai {
+                        parts.push("AI".to_string());
+                    }
+                    if !svc.model.is_empty() {
+                        parts.push(svc.model.clone());
+                    }
+                    if !svc.enabled {
+                        parts.push("已停用".to_string());
+                    }
+                    parts.join(" · ")
+                };
+
                 div()
                     .w_full()
                     .px(px(16.0))
@@ -860,7 +874,7 @@ impl ConfigWindow {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .gap(px(4.0))
+                            .gap(px(3.0))
                             .child(
                                 div()
                                     .flex()
@@ -868,18 +882,8 @@ impl ConfigWindow {
                                     .gap(px(8.0))
                                     .child(
                                         div()
-                                            .size(px(7.0))
-                                            .rounded_full()
-                                            .bg(if svc.enabled {
-                                                theme.success
-                                            } else {
-                                                hairline
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_size(px(TEXT_BODY))
+                                            .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(if svc.enabled {
                                                 theme.foreground
                                             } else {
@@ -887,15 +891,18 @@ impl ConfigWindow {
                                             })
                                             .child(svc.name.clone()),
                                     )
-                                    .when(is_ai, |el| el.child(badge("AI", true, cx)))
-                                    .when(!svc.model.is_empty(), |el| {
-                                        el.child(badge(svc.model.clone(), false, cx))
+                                    .when(!meta_desc.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .text_size(px(TEXT_META))
+                                                .text_color(faint)
+                                                .child(meta_desc),
+                                        )
                                     }),
                             )
                             .child(
                                 div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_size(px(11.5))
+                                    .text_size(px(TEXT_META))
                                     .text_color(theme.muted_foreground)
                                     .child(if svc.endpoint.is_empty() {
                                         svc.kind.label().to_string()
@@ -949,15 +956,35 @@ impl ConfigWindow {
                                 )
                             })
                             .when(total > 1, |el| {
-                                el.child(
-                                    Button::new(SharedString::from(format!("del-{}", svc.id)))
+                                let confirming = self
+                                    .confirm_delete_service
+                                    .as_deref()
+                                    == Some(svc.id.as_str());
+                                let svc_id_ask = svc.id.clone();
+                                if confirming {
+                                    el.child(
+                                        Button::new(SharedString::from(format!(
+                                            "del-cancel-{}",
+                                            svc.id
+                                        )))
                                         .xsmall()
                                         .ghost()
-                                        .icon(
-                                            Icon::new(IconName::Delete).text_color(theme.danger),
-                                        )
-                                        .tooltip("删除此引擎")
+                                        .label("取消")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_delete_service = None;
+                                            cx.notify();
+                                        })),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "del-confirm-{}",
+                                            svc.id
+                                        )))
+                                        .xsmall()
+                                        .danger()
+                                        .label("确认删除")
                                         .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.confirm_delete_service = None;
                                             this.config.update(|c| {
                                                 c.services.retain(|s| s.id != svc_id_del);
                                             });
@@ -968,7 +995,24 @@ impl ConfigWindow {
                                             );
                                             cx.notify();
                                         })),
-                                )
+                                    )
+                                } else {
+                                    el.child(
+                                        Button::new(SharedString::from(format!("del-{}", svc.id)))
+                                            .xsmall()
+                                            .ghost()
+                                            .icon(
+                                                Icon::new(IconName::Delete)
+                                                    .text_color(theme.danger),
+                                            )
+                                            .tooltip("删除此引擎")
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.confirm_delete_service =
+                                                    Some(svc_id_ask.clone());
+                                                cx.notify();
+                                            })),
+                                    )
+                                }
                             })
                             .child(
                                 PebrelSwitch::new(SharedString::from(format!("en-{}", svc.id)))
@@ -990,7 +1034,7 @@ impl ConfigWindow {
             })
             .collect();
 
-        root = root.child(self.card_group("已配置引擎（按并发顺序排列）", rows, cx));
+        root = root.child(self.card_group("已配置引擎", rows, cx));
         root.into_any_element()
     }
 
@@ -1077,7 +1121,8 @@ impl ConfigWindow {
             cx,
         );
 
-        // 12-Theme Miniature Visual Picker Card Grid (Pebrel theme_picker.rs)
+        // 16-Theme Miniature Visual Picker Card Grid (Apple HIG + Editorial + 12 curated palettes)
+        let accent_fg = accent_text(cx);
         let theme_grid_row = div()
             .w_full()
             .p(px(16.0))
@@ -1094,13 +1139,18 @@ impl ConfigWindow {
                             .flex()
                             .flex_col()
                             .gap(px(2.0))
-                            .child(div().text_size(px(13.5)).child("配色主题"))
                             .child(
                                 div()
-                                    .text_size(px(11.5))
+                                    .text_size(px(TEXT_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child("配色主题"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_META))
                                     .text_color(theme.muted_foreground)
                                     .child(format!(
-                                        "共 12 套 Pebrel 低饱和精选主题 · 当前生效：{}",
+                                        "共 16 套语义配色 · 当前生效：{}",
                                         resolved_preset.label()
                                     )),
                             ),
@@ -1111,19 +1161,19 @@ impl ConfigWindow {
                                 .xsmall()
                                 .ghost()
                                 .icon(IconName::Undo2)
-                                .label("恢复默认 Nord")
+                                .label("恢复默认 Apple")
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.config.update(|c| {
-                                        c.theme_preset = ThemePreset::Nord;
+                                        c.theme_preset = ThemePreset::AppleLight;
                                         c.theme = ThemePreference::System;
                                     });
                                     apply_theme(
                                         ThemePreference::System,
-                                        ThemePreset::Nord,
+                                        ThemePreset::AppleLight,
                                         Some(window),
                                         cx,
                                     );
-                                    toast_info(window, cx, "已恢复默认 Nord 主题家族");
+                                    toast_info(window, cx, "已恢复默认 Apple 主题");
                                     cx.notify();
                                 })),
                         )
@@ -1174,9 +1224,9 @@ impl ConfigWindow {
                                     .px(px(2.0))
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(TEXT_META))
                                             .font_weight(if active {
-                                                FontWeight::MEDIUM
+                                                FontWeight::SEMIBOLD
                                             } else {
                                                 FontWeight::NORMAL
                                             })
@@ -1200,7 +1250,7 @@ impl ConfigWindow {
                                                 })
                                                 .size(px(11.0))
                                                 .text_color(if active {
-                                                    theme.primary
+                                                    accent_fg
                                                 } else {
                                                     faint_ink(cx)
                                                 }),
@@ -1209,7 +1259,7 @@ impl ConfigWindow {
                                                 el.child(
                                                     Icon::new(IconName::Check)
                                                         .size(px(12.0))
-                                                        .text_color(theme.primary),
+                                                        .text_color(accent_fg),
                                                 )
                                             }),
                                     ),
@@ -1310,12 +1360,73 @@ impl ConfigWindow {
             cx,
         );
 
+        let reset_row = self.setting_row(
+            "restore-defaults",
+            "恢复默认设置",
+            "重置外观、翻译行为与快捷键为初始配置，保留已添加的 AI 引擎与 WebDAV 凭据。",
+            false,
+            None,
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .when(self.confirm_reset_all, |el| {
+                    el.child(
+                        Button::new("cancel-restore-defaults")
+                            .small()
+                            .ghost()
+                            .label("取消")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_reset_all = false;
+                                cx.notify();
+                            })),
+                    )
+                })
+                .child(
+                    Button::new("settings-restore-defaults")
+                        .small()
+                        .when(self.confirm_reset_all, |b| b.danger())
+                        .when(!self.confirm_reset_all, |b| b.ghost())
+                        .icon(IconName::Undo2)
+                        .label(if self.confirm_reset_all {
+                            "确认恢复默认"
+                        } else {
+                            "恢复默认"
+                        })
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            if !this.confirm_reset_all {
+                                this.confirm_reset_all = true;
+                                toast_warning(
+                                    window,
+                                    cx,
+                                    "再次点击将恢复默认偏好（保留 AI 凭据与历史）",
+                                );
+                                cx.notify();
+                                return;
+                            }
+                            this.confirm_reset_all = false;
+                            this.config.update(|c| {
+                                c.reset_preferences_preserving_credentials();
+                            });
+                            let cfg = this.config.get();
+                            this.port_input.update(cx, |s, cx| {
+                                s.set_value(cfg.server_port.to_string(), window, cx);
+                            });
+                            apply_theme(cfg.theme, cfg.theme_preset, Some(window), cx);
+                            toast_success(window, cx, "已恢复默认偏好设置");
+                            cx.notify();
+                        })),
+                ),
+            cx,
+        );
+
         div()
             .flex()
             .flex_col()
             .gap(px(22.0))
             .child(self.card_group("主题与外观", vec![mode_row, theme_grid_row, density_row], cx))
             .child(self.card_group("外部扩展与接口", vec![port_row, snipdo_plugin_row], cx))
+            .child(self.card_group("维护", vec![reset_row], cx))
             .into_any_element()
     }
 
@@ -1395,8 +1506,8 @@ impl ConfigWindow {
 
         let md_row = self.setting_row(
             "render-md",
-            "原生 Markdown 译文渲染",
-            "在翻译卡片中使用 GPU 原生渲染标题、列表、加粗与代码块，支持拖拽划选文字。",
+            "Markdown 排版渲染",
+            "以排版格式展示译文中的标题、列表、强调与代码块，支持直接划选复制。",
             cfg.render_markdown != defaults.render_markdown,
             Some(Box::new(|this, _, cx| {
                 this.config.update(|c| c.render_markdown = true);
@@ -1719,11 +1830,7 @@ impl ConfigWindow {
             .flex()
             .flex_col()
             .gap(px(22.0))
-            .child(self.card_group(
-                "全局热键（点击键帽直接按键录制，修改即时热重载）",
-                vec![sel_row, inp_row, ocr_row],
-                cx,
-            ))
+            .child(self.card_group("全局热键", vec![sel_row, inp_row, ocr_row], cx))
             .child(self.card_group("浮窗内置快捷键", builtin_rows, cx))
             .into_any_element()
     }
@@ -1734,6 +1841,7 @@ impl ConfigWindow {
         let theme = cx.theme();
         let faint = faint_ink(cx);
         let hairline = settings_hairline(cx);
+        let accent_fg = accent_text(cx);
 
         div()
             .flex()
@@ -1762,18 +1870,57 @@ impl ConfigWindow {
                             )
                             .child(
                                 div()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_xs()
+                                    .text_size(px(TEXT_META))
                                     .text_color(faint)
                                     .child(format!("{} 条", self.history_items.len())),
                             )
+                            .when(self.confirm_clear_history, |el| {
+                                el.child(
+                                    Button::new("hist-clear-cancel")
+                                        .small()
+                                        .ghost()
+                                        .label("取消")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_clear_history = false;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                             .child(
                                 Button::new("hist-clear-btn")
                                     .small()
-                                    .ghost()
-                                    .icon(Icon::new(IconName::Delete).text_color(theme.danger))
-                                    .label("清空")
+                                    .when(self.confirm_clear_history, |b| b.danger())
+                                    .when(!self.confirm_clear_history, |b| b.ghost())
+                                    .icon(
+                                        Icon::new(IconName::Delete).text_color(
+                                            if self.confirm_clear_history {
+                                                theme.danger_foreground
+                                            } else {
+                                                theme.danger
+                                            },
+                                        ),
+                                    )
+                                    .label(if self.confirm_clear_history {
+                                        "确认清空"
+                                    } else {
+                                        "清空"
+                                    })
                                     .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.history_items.is_empty() {
+                                            toast_info(window, cx, "当前没有可清空的历史记录");
+                                            return;
+                                        }
+                                        if !this.confirm_clear_history {
+                                            this.confirm_clear_history = true;
+                                            toast_warning(
+                                                window,
+                                                cx,
+                                                "再次点击将永久删除所有本地翻译历史",
+                                            );
+                                            cx.notify();
+                                            return;
+                                        }
+                                        this.confirm_clear_history = false;
                                         let _ = this.history.clear();
                                         this.history_items.clear();
                                         toast_info(window, cx, "已清空本地翻译历史");
@@ -1792,7 +1939,7 @@ impl ConfigWindow {
                         .child(Icon::new(IconName::BookOpen).size(px(22.0)).text_color(faint))
                         .child(
                             div()
-                                .text_xs()
+                                .text_size(px(TEXT_META))
                                 .text_color(faint)
                                 .child("暂无匹配的翻译历史记录"),
                         ),
@@ -1831,17 +1978,23 @@ impl ConfigWindow {
                                             .flex()
                                             .items_center()
                                             .gap(px(6.0))
-                                            .child(badge(rec.service_name.clone(), true, cx))
-                                            .child(badge(lang_pair, false, cx))
-                                            .when(!time_str.is_empty(), |el| {
-                                                el.child(
-                                                    div()
-                                                        .font_family(theme.mono_font_family.clone())
-                                                        .text_size(px(11.0))
-                                                        .text_color(faint)
-                                                        .child(time_str),
-                                                )
-                                            }),
+                                            .child(
+                                                div()
+                                                    .text_size(px(TEXT_META))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(accent_fg)
+                                                    .child(rec.service_name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(TEXT_META))
+                                                    .text_color(faint)
+                                                    .child(if time_str.is_empty() {
+                                                        format!("· {}", lang_pair)
+                                                    } else {
+                                                        format!("· {} · {}", lang_pair, time_str)
+                                                    }),
+                                            ),
                                     )
                                     .child(
                                         div()
@@ -1908,10 +2061,15 @@ impl ConfigWindow {
                                     ),
                             )
                             .child(div().h(px(1.0)).w_full().bg(hairline))
-                            .child(div().text_sm().child(rec.source_text.clone()))
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(TEXT_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(rec.source_text.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_BODY))
                                     .text_color(theme.muted_foreground)
                                     .child(rec.result_text.clone()),
                             )
@@ -1933,7 +2091,7 @@ impl ConfigWindow {
             .gap(px(10.0))
             .child(
                 div()
-                    .text_xs()
+                    .text_size(px(TEXT_META))
                     .text_color(theme.muted_foreground)
                     .child(desc_styled_text(
                         &format!("包含全部配置、AI 引擎与本地历史记录，默认目录：`{}`", default_dir_str),
@@ -2052,7 +2210,8 @@ impl ConfigWindow {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted_foreground)
                             .child("WebDAV 目录地址（支持坚果云 / Nextcloud / Alist）"),
                     )
@@ -2068,7 +2227,13 @@ impl ConfigWindow {
                             .flex()
                             .flex_col()
                             .gap(px(4.0))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child("用户名"))
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_META))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child("用户名"),
+                            )
                             .child(Input::new(&self.webdav_user_input).small()),
                     )
                     .child(
@@ -2079,7 +2244,8 @@ impl ConfigWindow {
                             .gap(px(4.0))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(px(TEXT_META))
+                                    .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.muted_foreground)
                                     .child("应用密码"),
                             )
@@ -2093,7 +2259,8 @@ impl ConfigWindow {
                     .gap(px(4.0))
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.muted_foreground)
                             .child("远程备份文件名"),
                     )
@@ -2258,7 +2425,7 @@ impl ConfigWindow {
                         .border_1()
                         .border_color(color.opacity(0.32))
                         .bg(color.opacity(0.10))
-                        .text_xs()
+                        .text_size(px(TEXT_META))
                         .text_color(color)
                         .child(
                             Icon::new(if is_ok {
@@ -2281,6 +2448,8 @@ impl ConfigWindow {
 
     fn render_about_tab(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let faint = faint_ink(cx);
+        let hairline = settings_hairline(cx);
         let cfg_path = self.config.config_path().to_string_lossy().to_string();
         let cfg_dir = self
             .config
@@ -2289,11 +2458,18 @@ impl ConfigWindow {
             .map(|p| p.to_string_lossy().to_string())
             .unwrap_or_default();
 
+        let capabilities: [(&str, &str); 4] = [
+            ("多引擎并行流式", "一次划词同时对照多个 AI 与内置译文"),
+            ("原生 Markdown 排版", "清晰呈现标题、列表与代码块，支持划选复制"),
+            ("全局热键即时生效", "录制组合键后立即热重载，无需重启应用"),
+            ("本地接口兼容", "兼容 SnipDo、PopClip 与 Quicker 扩展调用"),
+        ];
+
         let hero_row = div()
             .p(px(18.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(14.0))
             .child(
                 div()
                     .flex()
@@ -2303,53 +2479,74 @@ impl ConfigWindow {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(px(12.0))
                             .child(
                                 div()
-                                    .size(px(36.0))
+                                    .size(px(38.0))
                                     .rounded(px(10.0))
-                                    .bg(theme.primary.opacity(0.15))
-                                    .border_1()
-                                    .border_color(theme.primary.opacity(0.35))
+                                    .bg(theme.primary.opacity(0.14))
                                     .flex()
                                     .items_center()
                                     .justify_center()
                                     .child(
                                         Icon::new(IconName::Globe)
-                                            .size(px(18.0))
-                                            .text_color(theme.primary),
+                                            .size(px(19.0))
+                                            .text_color(accent_text(cx)),
                                     ),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .flex_col()
+                                    .gap(px(2.0))
                                     .child(
                                         div()
-                                            .text_base()
-                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_size(px(TEXT_LEAD))
+                                            .font_weight(FontWeight::BOLD)
                                             .child("Pot GPUI"),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
+                                            .text_size(px(TEXT_META))
                                             .text_color(theme.muted_foreground)
-                                            .child("Rust · GPU-Native 零 WebView 划词翻译工作台"),
+                                            .child("轻量原生桌面翻译工作台"),
                                     ),
                             ),
                     )
-                    .child(badge(concat!("v", env!("CARGO_PKG_VERSION")), true, cx)),
+                    .child(
+                        div()
+                            .text_size(px(TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(faint)
+                            .child(concat!("v", env!("CARGO_PKG_VERSION"))),
+                    ),
             )
+            .child(div().h(px(1.0)).w_full().bg(hairline))
             .child(
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap(px(6.0))
-                    .child(badge("Pebrel 风格主题体系", true, cx))
-                    .child(badge("原生 Markdown 译文渲染", true, cx))
-                    .child(badge("全局热键即时热重载", true, cx))
-                    .child(badge("SnipDo 60828 兼容", false, cx))
-                    .child(badge("多引擎并发流式", false, cx)),
+                    .gap(px(14.0))
+                    .children(capabilities.into_iter().map(|(title, desc)| {
+                        div()
+                            .w(px(340.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_BODY))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .child(title),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_META))
+                                    .text_color(theme.muted_foreground)
+                                    .child(desc),
+                            )
+                    })),
             )
             .into_any_element();
 
@@ -2382,7 +2579,7 @@ impl ConfigWindow {
             .px(px(16.0))
             .py(px(10.0))
             .font_family(theme.mono_font_family.clone())
-            .text_xs()
+            .text_size(px(TEXT_META))
             .text_color(theme.muted_foreground)
             .child(cfg_path)
             .into_any_element();
@@ -2516,6 +2713,7 @@ impl Render for ConfigWindow {
             ConfigTab::About => self.render_about_tab(cx),
         };
         let section_title = self.active_tab.label();
+        let section_subtitle = self.active_tab.subtitle();
 
         div()
             .id("config-window-root")
@@ -2526,7 +2724,7 @@ impl Render for ConfigWindow {
             .bg(content_bg)
             .text_color(theme.foreground)
             .on_key_down(cx.listener(Self::handle_key_down))
-            // Integrated Pebrel Split Frameless TitleBar
+            // Integrated macOS Split Frameless TitleBar
             .child(
                 div()
                     .relative()
@@ -2560,23 +2758,17 @@ impl Render for ConfigWindow {
                                     .flex()
                                     .items_center()
                                     .w_full()
+                                    .pr(px(12.0))
                                     .child(
                                         div()
                                             .w(px(SIDEBAR_WIDTH - 12.0))
                                             .flex_shrink_0()
                                             .flex()
                                             .items_center()
-                                            .gap(px(7.0))
                                             .child(
                                                 div()
-                                                    .size(px(7.0))
-                                                    .rounded_full()
-                                                    .bg(theme.primary),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_size(px(TEXT_BRAND))
+                                                    .font_weight(FontWeight::BOLD)
                                                     .text_color(theme.foreground)
                                                     .child("Pot GPUI"),
                                             ),
@@ -2586,11 +2778,25 @@ impl Render for ConfigWindow {
                                             .flex_1()
                                             .flex()
                                             .items_center()
+                                            .justify_between()
                                             .pl(px(16.0))
-                                            .text_sm()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.muted_foreground)
-                                            .child(section_title),
+                                            .child(
+                                                div()
+                                                    .text_size(px(TEXT_META))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(section_title),
+                                            )
+                                            .child(
+                                                Button::new("titlebar-open-translate")
+                                                    .xsmall()
+                                                    .primary()
+                                                    .icon(IconName::Globe)
+                                                    .label("打开翻译浮窗")
+                                                    .on_click(|_, _, _| {
+                                                        emit(AppEvent::InputTranslate);
+                                                    }),
+                                            ),
                                     ),
                             ),
                     ),
@@ -2620,8 +2826,32 @@ impl Render for ConfigWindow {
                                     .max_w(px(CONTENT_MAX_WIDTH))
                                     .mx_auto()
                                     .px(px(28.0))
-                                    .pt(px(22.0))
+                                    .pt(px(20.0))
                                     .pb(px(52.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(20.0))
+                                    // Architectural Pane Header (`gemini-frontend-design` §1)
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_col()
+                                            .gap(px(4.0))
+                                            .pl(px(2.0))
+                                            .child(
+                                                div()
+                                                    .text_size(px(TEXT_PANE_TITLE))
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .text_color(theme.foreground)
+                                                    .child(section_title),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(px(TEXT_META))
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(section_subtitle),
+                                            ),
+                                    )
                                     .child(content),
                             ),
                     ),

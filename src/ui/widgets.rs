@@ -5,10 +5,10 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::{
-    div, font, px, relative, Animation, AnimationExt as _, AnyElement, App, Context, FontWeight,
-    Global, Hsla, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Task,
-    TextRun, Window, WindowId,
+    div, font, hsla, point, px, relative, Animation, AnimationExt as _, AnyElement, App, BoxShadow,
+    Context, FontWeight, Global, Hsla, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, RenderOnce, SharedString, StatefulInteractiveElement as _, Styled as _,
+    StyledText, Task, TextRun, Window, WindowId,
 };
 use gpui_component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_component::notification::Notification;
@@ -16,7 +16,7 @@ use gpui_component::{ActiveTheme as _, Disableable as _, Root, WindowExt as _};
 
 use crate::ui::theme;
 
-/// CSS `cubic-bezier(0.85, 0, 0.15, 1)` easing curve adapted from Pebrel's `motion.rs`.
+/// Brisk ease-out curve `cubic-bezier(0.22, 1, 0.36, 1)` (`gemini-frontend-design` §3).
 pub fn css_standard_ease(delta: f32) -> f32 {
     let delta = delta.clamp(0.0, 1.0);
     if delta == 0.0 || delta == 1.0 {
@@ -27,7 +27,8 @@ pub fn css_standard_ease(delta: f32) -> f32 {
     for _ in 0..16 {
         let t = (low + high) * 0.5;
         let u = 1.0 - t;
-        let x = 3.0 * 0.85 * u * u * t + 3.0 * 0.15 * u * t * t + t * t * t;
+        // x(t) for P1=(0.22, 1.0), P2=(0.36, 1.0)
+        let x = 3.0 * 0.22 * u * u * t + 3.0 * 0.36 * u * t * t + t * t * t;
         if x < delta {
             low = t;
         } else {
@@ -35,7 +36,8 @@ pub fn css_standard_ease(delta: f32) -> f32 {
         }
     }
     let t = (low + high) * 0.5;
-    t * t * (3.0 - 2.0 * t)
+    let u = 1.0 - t;
+    3.0 * 1.0 * u * u * t + 3.0 * 1.0 * u * t * t + t * t * t
 }
 
 // ── Pebrel Animated Pill Switch ───────────────────────────────────────────────
@@ -118,39 +120,50 @@ impl RenderOnce for PebrelSwitch {
             (motion.from, motion.position.clone(), motion.epoch)
         });
 
-        let primary = cx.theme().primary;
-        let border = cx.theme().border;
-        let muted = cx.theme().muted_foreground;
+        let on_track = theme::switch_on_color(cx);
         let off_track = cx.theme().switch;
         let knob_on = cx.theme().switch_thumb;
+        let is_dark = cx.theme().is_dark();
         let checked = self.checked;
         let small = self.small;
         let group = SharedString::from(format!("pebrel-sw-grp-{}", self.key));
 
+        let track_w = if small { 34.0 } else { 42.0 };
+        let track_h = if small { 20.0 } else { 24.0 };
+        let knob_d = if small { 16.0 } else { 20.0 };
+        let knob_inset = 2.0_f32;
+        let travel = track_w - knob_d - knob_inset * 2.0;
+
         let track = div()
-            .w(px(if small { 30.0 } else { 40.0 }))
-            .h(px(if small { 17.0 } else { 22.0 }))
+            .w(px(track_w))
+            .h(px(track_h))
             .relative()
             .flex_shrink_0()
-            .rounded(px(11.0))
-            .border_1()
+            .rounded_full()
             .when(!self.disabled, |track| {
                 track.group_hover(group.clone(), move |style| {
-                    style.border_color(if checked { primary } else { muted })
+                    style.opacity(if checked { 0.92 } else { 0.88 })
                 })
             });
 
+        let knob_shadow = vec![BoxShadow {
+            color: hsla(0.0, 0.0, 0.0, if is_dark { 0.36 } else { 0.18 }),
+            offset: point(px(0.0), px(1.0)),
+            blur_radius: px(2.5),
+            spread_radius: px(0.0),
+        }];
+
         let paint = move |track: gpui::Div, t: f32| {
-            let bg = off_track.blend(primary.opacity(t));
-            let bd = border.blend(primary.opacity(t));
-            track.bg(bg).border_color(bd).child(
+            let bg = off_track.blend(on_track.opacity(t));
+            track.bg(bg).child(
                 div()
                     .absolute()
-                    .left(px(if small { 2.5 + 13.0 * t } else { 3.5 + 17.0 * t }))
-                    .top(px(if small { 2.5 } else { 3.5 - 1.5 * t }))
-                    .size(px(if small { 10.0 } else { 13.0 + 3.0 * t }))
+                    .left(px(knob_inset + travel * t))
+                    .top(px(knob_inset))
+                    .size(px(knob_d))
                     .rounded_full()
-                    .bg(muted.blend(knob_on.opacity(0.35 + 0.65 * t))),
+                    .bg(knob_on)
+                    .shadow(knob_shadow.clone()),
             )
         };
 
@@ -161,7 +174,7 @@ impl RenderOnce for PebrelSwitch {
             track
                 .with_animation(
                     anim_id,
-                    Animation::new(Duration::from_millis(240)).with_easing(css_standard_ease),
+                    Animation::new(Duration::from_millis(180)).with_easing(css_standard_ease),
                     move |track, delta| {
                         let current = from + (target - from) * delta;
                         position.set(current);
@@ -171,12 +184,13 @@ impl RenderOnce for PebrelSwitch {
                 .into_any_element()
         };
 
+        // Ensure >= 28px macOS default hit target height (`accessibility.md › Mobility`)
         let btn_id = SharedString::from(format!("pebrel-sw-btn-{}", self.key));
         let button = Button::new(btn_id)
             .disabled(self.disabled)
             .custom(ButtonCustomVariant::new(cx))
-            .w(px(if small { 34.0 } else { 44.0 }))
-            .h(px(if small { 26.0 } else { 30.0 }))
+            .w(px(if small { 38.0 } else { 46.0 }))
+            .h(px(if small { 28.0 } else { 30.0 }))
             .px_0()
             .rounded(px(8.0))
             .cursor_pointer()
@@ -207,7 +221,7 @@ struct SegmentMotion {
 
 impl SegmentMotion {
     fn sample(&mut self, now: Instant, target: f32) -> (f32, bool) {
-        const DURATION: Duration = Duration::from_millis(240);
+        const DURATION: Duration = Duration::from_millis(180);
         if (self.target - target).abs() > f32::EPSILON {
             self.from = self.position;
             self.target = target;
@@ -284,22 +298,23 @@ impl RenderOnce for SegmentedControl {
         }
 
         let t = cx.theme();
-        let height = px(if self.compact { 26.0 } else { 30.0 });
-        let radius = height / 2.0;
+        // Meet macOS >= 28pt default control height (`accessibility.md › Mobility`)
+        let height = px(if self.compact { 26.0 } else { 28.0 });
+        let radius = px(7.0);
         let track_bg = if t.is_dark() {
-            gpui::black().opacity(0.22)
+            theme::rgba_hsla([118, 118, 128, 61])
         } else {
-            t.foreground.opacity(0.055)
+            theme::rgba_hsla([118, 118, 128, 31])
         };
         let thumb_bg = if t.is_dark() {
-            gpui::white().opacity(0.12)
+            theme::rgb_hsla([0x63, 0x63, 0x66])
         } else {
-            theme::raised_fill(cx)
+            theme::rgb_hsla([0xff, 0xff, 0xff])
         };
         let thumb_border = if t.is_dark() {
-            gpui::white().opacity(0.12)
+            gpui::white().opacity(0.10)
         } else {
-            t.border.opacity(0.6)
+            gpui::black().opacity(0.05)
         };
 
         let indicator = div()
@@ -327,17 +342,17 @@ impl RenderOnce for SegmentedControl {
             div()
                 .id(item_id)
                 .flex_1()
-                .min_w(px(46.0))
+                .min_w(px(48.0))
                 .h(height)
-                .px(px(if self.compact { 9.0 } else { 12.0 }))
+                .px(px(if self.compact { 10.0 } else { 12.0 }))
                 .rounded(radius)
                 .flex()
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .text_size(px(if self.compact { 12.0 } else { 12.5 }))
+                .text_size(px(theme::TEXT_META))
                 .font_weight(if active {
-                    FontWeight::MEDIUM
+                    FontWeight::SEMIBOLD
                 } else {
                     FontWeight::NORMAL
                 })
@@ -357,10 +372,8 @@ impl RenderOnce for SegmentedControl {
 
         div()
             .id(SharedString::from(format!("seg-track-{}", self.id)))
-            .p(px(2.0))
-            .rounded(radius + px(2.0))
-            .border_1()
-            .border_color(theme::settings_hairline(cx))
+            .p(px(2.5))
+            .rounded(radius + px(2.5))
             .bg(track_bg)
             .child(
                 div()
@@ -408,7 +421,7 @@ impl FocusUnderline {
         let anim_id = SharedString::from(format!("focus-underline-{}", self.generation));
         line.with_animation(
             anim_id,
-            Animation::new(Duration::from_millis(180)).with_easing(css_standard_ease),
+            Animation::new(Duration::from_millis(160)).with_easing(css_standard_ease),
             move |line, delta| {
                 let value = from + (target - from) * delta;
                 progress.set(value);

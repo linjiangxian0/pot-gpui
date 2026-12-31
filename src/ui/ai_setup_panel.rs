@@ -11,7 +11,8 @@ use crate::config::{ConfigStore, ServiceInstance, ServiceKind};
 use crate::services::{fetch_models, test_service_connection};
 use crate::system::{open_url, runtime};
 use crate::ui::theme::{
-    apply_selected_surface, faint_ink, neutral_hover, pebrel_card, settings_hairline,
+    accent_text, apply_selected_surface, faint_ink, neutral_hover, pebrel_card, settings_hairline,
+    TEXT_BODY, TEXT_LEAD, TEXT_META,
 };
 use crate::ui::widgets::{PebrelSwitch, SegmentedControl};
 
@@ -327,6 +328,7 @@ impl Render for AiSetupPanel {
         let hairline = settings_hairline(cx);
         let faint = faint_ink(cx);
         let hover_bg = neutral_hover(cx);
+        let accent_fg = accent_text(cx);
         let current_model = self.model_input.read(cx).value().to_string();
         let models = self.candidate_models();
 
@@ -361,25 +363,25 @@ impl Render for AiSetupPanel {
                             .child(
                                 Icon::new(IconName::Bot)
                                     .size(px(16.0))
-                                    .text_color(colors.primary),
+                                    .text_color(accent_fg),
                             )
                             .child(
                                 div()
-                                    .text_sm()
+                                    .text_size(px(TEXT_LEAD))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(colors.foreground)
                                     .child(if self.editing_id.is_some() {
                                         "编辑 AI 翻译引擎"
                                     } else {
-                                        "快速配置 AI 翻译引擎"
+                                        "添加 AI 翻译引擎"
                                     }),
                             ),
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(px(TEXT_META))
                             .text_color(faint)
-                            .child("支持 OpenAI 兼容 · Gemini · Ollama"),
+                            .child("OpenAI 兼容 · Gemini · Ollama"),
                     ),
             )
             .child(div().h(px(1.0)).w_full().bg(hairline))
@@ -391,24 +393,36 @@ impl Render for AiSetupPanel {
                     .gap(px(8.0))
                     .child(
                         div()
-                            .text_xs()
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(colors.muted_foreground)
-                            .child("1. 选择厂商预设（一键自动填入地址与推荐模型）"),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.foreground)
+                                    .child("厂商预设"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_META))
+                                    .text_color(faint)
+                                    .child("选择后自动填入端点与默认模型"),
+                            ),
                     )
                     .child(
                         div()
                             .flex()
                             .flex_wrap()
-                            .gap(px(6.0))
+                            .gap(px(7.0))
                             .children(provider_cards.into_iter().map(|(id, name, badge_txt)| {
                                 let active = self.provider_id == id;
                                 let id_str = id.to_string();
                                 div()
                                     .id(SharedString::from(format!("preset-{}", id)))
                                     .cursor_pointer()
-                                    .px(px(10.0))
-                                    .py(px(6.0))
+                                    .px(px(11.0))
+                                    .py(px(7.0))
                                     .rounded(px(8.0))
                                     .flex()
                                     .items_center()
@@ -424,9 +438,9 @@ impl Render for AiSetupPanel {
                                     }))
                                     .child(
                                         div()
-                                            .text_sm()
+                                            .text_size(px(TEXT_BODY))
                                             .font_weight(if active {
-                                                FontWeight::MEDIUM
+                                                FontWeight::SEMIBOLD
                                             } else {
                                                 FontWeight::NORMAL
                                             })
@@ -439,8 +453,8 @@ impl Render for AiSetupPanel {
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(if active { colors.primary } else { faint })
+                                            .text_size(px(TEXT_META))
+                                            .text_color(if active { accent_fg } else { faint })
                                             .child(badge_txt),
                                     )
                             })),
@@ -462,10 +476,22 @@ impl Render for AiSetupPanel {
                                 .justify_between()
                                 .child(
                                     div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(colors.muted_foreground)
-                                        .child(format!("2. API Key（格式如 {}）", key_hint)),
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(TEXT_BODY))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(colors.foreground)
+                                                .child("API Key"),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(TEXT_META))
+                                                .text_color(faint)
+                                                .child(format!("格式如 {}", key_hint)),
+                                        ),
                                 )
                                 .when(!key_url.is_empty(), |el| {
                                     el.child(
@@ -496,10 +522,10 @@ impl Render for AiSetupPanel {
                             .justify_between()
                             .child(
                                 div()
-                                    .text_xs()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(colors.muted_foreground)
-                                    .child("3. 选择或拉取模型"),
+                                    .text_size(px(TEXT_BODY))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(colors.foreground)
+                                    .child("模型"),
                             )
                             .child(
                                 Button::new("fetch-models-btn")
@@ -520,7 +546,7 @@ impl Render for AiSetupPanel {
                     .when_some(self.fetch_notice.clone(), |el, note| {
                         el.child(
                             div()
-                                .text_xs()
+                                .text_size(px(TEXT_META))
                                 .text_color(colors.muted_foreground)
                                 .child(note),
                         )
@@ -536,11 +562,11 @@ impl Render for AiSetupPanel {
                                 div()
                                     .id(SharedString::from(format!("model-chip-{}", m)))
                                     .cursor_pointer()
-                                    .px(px(8.0))
-                                    .py(px(3.5))
-                                    .rounded(px(6.0))
+                                    .px(px(9.0))
+                                    .py(px(5.0))
+                                    .rounded(px(7.0))
                                     .font_family(mono_font.clone())
-                                    .text_size(px(11.5))
+                                    .text_size(px(TEXT_META))
                                     .when(active, |el| apply_selected_surface(el, true, cx))
                                     .when(!active, |el| {
                                         el.border_1()
@@ -562,23 +588,26 @@ impl Render for AiSetupPanel {
                             })),
                     ),
             )
-            // Collapsible Advanced & Prompt Style
+            // Collapsible Advanced & Prompt Style (flat hairline separation, no nested card cage)
             .child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(12.0))
                     .child(
                         div()
                             .id("toggle-advanced-row")
                             .flex()
                             .items_center()
                             .gap(px(6.0))
-                            .py(px(4.0))
+                            .px(px(8.0))
+                            .py(px(6.0))
+                            .rounded(px(7.0))
                             .cursor_pointer()
-                            .text_xs()
+                            .text_size(px(TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
                             .text_color(colors.muted_foreground)
-                            .hover(move |s| s.text_color(colors.foreground))
+                            .hover(move |s| s.bg(hover_bg).text_color(colors.foreground))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_advanced = !this.show_advanced;
                                 cx.notify();
@@ -591,7 +620,7 @@ impl Render for AiSetupPanel {
                                 })
                                 .size(px(13.0)),
                             )
-                            .child("高级设置与提示词风格（端点 / 名称 / 翻译风格 / 流式输出）"),
+                            .child("高级选项（端点、显示名称、提示词风格与流式输出）"),
                     )
                     .when(self.show_advanced, |el| {
                         let view_for_style = view.clone();
@@ -599,25 +628,24 @@ impl Render for AiSetupPanel {
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap(px(12.0))
-                                .p(px(14.0))
-                                .rounded(px(9.0))
-                                .bg(colors.muted)
-                                .border_1()
+                                .gap(px(14.0))
+                                .pt(px(14.0))
+                                .border_t_1()
                                 .border_color(hairline)
                                 .child(
                                     div()
                                         .flex()
-                                        .gap(px(10.0))
+                                        .gap(px(12.0))
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(4.0))
+                                                .gap(px(5.0))
                                                 .child(
                                                     div()
-                                                        .text_xs()
+                                                        .text_size(px(TEXT_META))
+                                                        .font_weight(FontWeight::MEDIUM)
                                                         .text_color(colors.muted_foreground)
                                                         .child("显示名称"),
                                                 )
@@ -628,10 +656,11 @@ impl Render for AiSetupPanel {
                                                 .flex_1()
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(4.0))
+                                                .gap(px(5.0))
                                                 .child(
                                                     div()
-                                                        .text_xs()
+                                                        .text_size(px(TEXT_META))
+                                                        .font_weight(FontWeight::MEDIUM)
                                                         .text_color(colors.muted_foreground)
                                                         .child("API 端点地址"),
                                                 )
@@ -645,7 +674,8 @@ impl Render for AiSetupPanel {
                                         .gap(px(6.0))
                                         .child(
                                             div()
-                                                .text_xs()
+                                                .text_size(px(TEXT_META))
+                                                .font_weight(FontWeight::MEDIUM)
                                                 .text_color(colors.muted_foreground)
                                                 .child("翻译提示词风格"),
                                         )
@@ -672,20 +702,25 @@ impl Render for AiSetupPanel {
                                         .flex()
                                         .items_center()
                                         .justify_between()
-                                        .pt(px(6.0))
+                                        .pt(px(10.0))
                                         .border_t_1()
                                         .border_color(hairline)
                                         .child(
                                             div()
                                                 .flex()
                                                 .flex_col()
-                                                .gap(px(2.0))
-                                                .child(div().text_sm().child("流式输出 (Stream)"))
+                                                .gap(px(3.0))
                                                 .child(
                                                     div()
-                                                        .text_xs()
+                                                        .text_size(px(TEXT_BODY))
+                                                        .font_weight(FontWeight::MEDIUM)
+                                                        .child("流式输出"),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_size(px(TEXT_META))
                                                         .text_color(colors.muted_foreground)
-                                                        .child("实时逐字渲染译文，显著降低首字等待延迟"),
+                                                        .child("边生成边显示译文，无需等待整段完成"),
                                                 ),
                                         )
                                         .child(
@@ -748,7 +783,7 @@ impl Render for AiSetupPanel {
                             .border_1()
                             .border_color(bd)
                             .bg(bg)
-                            .text_xs()
+                            .text_size(px(TEXT_META))
                             .text_color(fg)
                             .child(Icon::new(icon).size(px(14.0)).text_color(fg))
                             .child(div().flex_1().child(msg)),

@@ -6,6 +6,18 @@ use gpui_component::{ActiveTheme as _, Theme, ThemeMode};
 
 use crate::config::{ThemePreference, ThemePreset};
 
+// ── Strict Typography Scale (gemini-frontend-design 3-size body discipline) ───
+/// Architectural display title for settings pane `<h1>` (exempt from 3-size body cap).
+pub const TEXT_PANE_TITLE: f32 = 22.0;
+/// Brand wordmark in window titlebar (stronger presence than nav links).
+pub const TEXT_BRAND: f32 = 15.5;
+/// Body step 1: primary reading output (translations) and section lead headings.
+pub const TEXT_LEAD: f32 = 15.0;
+/// Body step 2: default interactive controls, labels, navigation, and prose.
+pub const TEXT_BODY: f32 = 13.5;
+/// Body step 3: metadata, descriptions, group headers, and shortcut hints (>= 13px floor).
+pub const TEXT_META: f32 = 13.0;
+
 /// Exact low-saturation semantic palette adapted from Pebrel's `ReviewedPalette`.
 #[derive(Clone, Copy, Debug)]
 pub struct PebrelPalette {
@@ -34,6 +46,62 @@ impl Global for ActivePebrelTheme {}
 
 pub const fn palette_for(preset: ThemePreset) -> PebrelPalette {
     match preset {
+        ThemePreset::AppleLight => PebrelPalette {
+            shell: [0xeb, 0xeb, 0xf0],
+            background: [0xf2, 0xf2, 0xf7],
+            foreground: [0x1c, 0x1c, 0x1e],
+            muted: [0x59, 0x59, 0x5e],
+            accent: [0x00, 0x71, 0xec],
+            selected: [0x00, 0x71, 0xec, 24],
+            line: [0x3c, 0x3c, 0x43, 38],
+            red: [0xde, 0x33, 0x2a],
+            green: [0x24, 0x8a, 0x3d],
+            yellow: [0xa1, 0x6a, 0x00],
+            blue: [0x00, 0x62, 0xce],
+            is_light: true,
+        },
+        ThemePreset::AppleDark => PebrelPalette {
+            shell: [0x14, 0x14, 0x16],
+            background: [0x1c, 0x1c, 0x1e],
+            foreground: [0xf5, 0xf5, 0xf7],
+            muted: [0xae, 0xae, 0xb2],
+            accent: [0x09, 0x74, 0xdf],
+            selected: [0x0a, 0x84, 0xff, 44],
+            line: [0x54, 0x54, 0x58, 120],
+            red: [0xd8, 0x3b, 0x31],
+            green: [0x30, 0xd1, 0x58],
+            yellow: [0xff, 0xd6, 0x0a],
+            blue: [0x3f, 0x9e, 0xff],
+            is_light: false,
+        },
+        ThemePreset::EditorialStone => PebrelPalette {
+            shell: [0xec, 0xec, 0xe8],
+            background: [0xf4, 0xf4, 0xf1],
+            foreground: [0x14, 0x17, 0x1f],
+            muted: [0x52, 0x58, 0x66],
+            accent: [0x1d, 0x4e, 0xd8],
+            selected: [0x1d, 0x4e, 0xd8, 22],
+            line: [0x14, 0x17, 0x1f, 30],
+            red: [0xc8, 0x1e, 0x1e],
+            green: [0x16, 0x65, 0x34],
+            yellow: [0x9a, 0x5b, 0x00],
+            blue: [0x1d, 0x4e, 0xd8],
+            is_light: true,
+        },
+        ThemePreset::EditorialInk => PebrelPalette {
+            shell: [0x0b, 0x0f, 0x18],
+            background: [0x11, 0x16, 0x22],
+            foreground: [0xee, 0xf2, 0xf7],
+            muted: [0x9a, 0xa6, 0xb8],
+            accent: [0x25, 0x63, 0xeb],
+            selected: [0x3b, 0x82, 0xf6, 46],
+            line: [0x9a, 0xa6, 0xb8, 48],
+            red: [0xe0, 0x45, 0x45],
+            green: [0x34, 0xd3, 0x99],
+            yellow: [0xf5, 0xb9, 0x42],
+            blue: [0x60, 0xa5, 0xfa],
+            is_light: false,
+        },
         ThemePreset::Nord => PebrelPalette {
             shell: [0x2e, 0x34, 0x40],
             background: [0x2e, 0x34, 0x40],
@@ -225,6 +293,25 @@ pub fn rgba_hsla([r, g, b, a]: [u8; 4]) -> Hsla {
     .into()
 }
 
+fn srgb_to_linear(channel: u8) -> f32 {
+    let c = f32::from(channel) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+/// WCAG 2.x relative luminance in `[0.0, 1.0]`.
+fn wcag_luminance([r, g, b]: [u8; 3]) -> f32 {
+    0.2126 * srgb_to_linear(r) + 0.7152 * srgb_to_linear(g) + 0.0722 * srgb_to_linear(b)
+}
+
+fn contrast_ratio(l1: f32, l2: f32) -> f32 {
+    let (hi, lo) = if l1 >= l2 { (l1, l2) } else { (l2, l1) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 fn luma([r, g, b]: [u8; 3]) -> f32 {
     0.2126 * f32::from(r) + 0.7152 * f32::from(g) + 0.0722 * f32::from(b)
 }
@@ -235,11 +322,17 @@ fn shift([r, g, b]: [u8; 3], k: f32) -> Hsla {
     rgb_hsla([mix(r), mix(g), mix(b)])
 }
 
+/// Picks crisp white or deep ink foreground that maximizes WCAG 2.x contrast on solid fills.
 fn on_solid(rgb: [u8; 3]) -> Hsla {
-    if luma(rgb) < 150.0 {
-        rgb_hsla([248, 250, 252])
+    let bg_l = wcag_luminance(rgb);
+    let white = [255, 255, 255];
+    let ink = [20, 24, 34];
+    let c_white = contrast_ratio(bg_l, wcag_luminance(white));
+    let c_ink = contrast_ratio(bg_l, wcag_luminance(ink));
+    if c_white >= c_ink {
+        rgb_hsla(white)
     } else {
-        rgb_hsla([24, 30, 42])
+        rgb_hsla(ink)
     }
 }
 
@@ -270,8 +363,8 @@ pub fn active_theme(cx: &App) -> ActivePebrelTheme {
     cx.try_global::<ActivePebrelTheme>()
         .copied()
         .unwrap_or(ActivePebrelTheme {
-            resolved_preset: ThemePreset::Nord,
-            palette: palette_for(ThemePreset::Nord),
+            resolved_preset: ThemePreset::AppleLight,
+            palette: palette_for(ThemePreset::AppleLight),
         })
 }
 
@@ -401,14 +494,18 @@ pub fn apply_theme(
     theme.link_active = shift(p.accent, 0.18);
     theme.selection = accent.opacity(0.28);
 
-    // Switch & scrollbar
-    theme.switch = fg.opacity(if p.is_light { 0.18 } else { 0.22 });
-    theme.switch_thumb = rgb_hsla([248, 250, 252]);
+    // Switch & scrollbar (Apple HIG switch track colors)
+    theme.switch = if p.is_light {
+        rgb_hsla([0xe9, 0xe9, 0xeb])
+    } else {
+        rgb_hsla([0x39, 0x39, 0x3d])
+    };
+    theme.switch_thumb = rgb_hsla([255, 255, 255]);
     theme.scrollbar = transparent;
-    theme.scrollbar_thumb = fg.opacity(if p.is_light { 0.16 } else { 0.18 });
-    theme.scrollbar_thumb_hover = fg.opacity(if p.is_light { 0.30 } else { 0.32 });
+    theme.scrollbar_thumb = fg.opacity(if p.is_light { 0.18 } else { 0.22 });
+    theme.scrollbar_thumb_hover = fg.opacity(if p.is_light { 0.34 } else { 0.36 });
 
-    // Typography & corner radius hierarchy (Pebrel: 14px crisp sans UI font + system mono)
+    // Typography & Apple HIG concentric corner radius hierarchy
     #[cfg(target_os = "windows")]
     {
         theme.font_family = "Microsoft YaHei UI".into();
@@ -424,9 +521,9 @@ pub fn apply_theme(
         theme.font_family = "sans-serif".into();
         theme.mono_font_family = "DejaVu Sans Mono".into();
     }
-    theme.font_size = px(14.0);
-    theme.mono_font_size = px(12.5);
-    theme.radius = px(7.0);
+    theme.font_size = px(13.5);
+    theme.mono_font_size = px(12.0);
+    theme.radius = px(8.0);
     theme.radius_lg = px(12.0);
 
     cx.set_global(ActivePebrelTheme {
@@ -436,33 +533,73 @@ pub fn apply_theme(
     cx.refresh_windows();
 }
 
-// ── Pebrel Surface Hierarchy Helpers ──────────────────────────────────────────
+// ── Apple HIG Surface & Contrast Hierarchy Helpers ────────────────────────────
 
-/// Weakest ink tier for group headers, metadata, and subtle labels.
+/// WCAG AA (>= 4.5:1) secondary metadata ink for group headers, timestamps, and hints.
 pub fn faint_ink(cx: &App) -> Hsla {
     let t = cx.theme();
-    t.background.blend(t.foreground.opacity(if t.is_dark() { 0.42 } else { 0.46 }))
+    t.background.blend(t.foreground.opacity(if t.is_dark() { 0.64 } else { 0.66 }))
 }
 
-/// Delicate 1px hairline separator (lower alpha on light surfaces so it never looks heavy).
+/// Accessible accent foreground color for text on tinted or card surfaces (>= 4.5:1).
+pub fn accent_text(cx: &App) -> Hsla {
+    let active = active_theme(cx);
+    match active.resolved_preset {
+        ThemePreset::AppleLight => rgb_hsla([0x00, 0x62, 0xce]),
+        ThemePreset::AppleDark => rgb_hsla([0x3f, 0x9e, 0xff]),
+        ThemePreset::EditorialStone => rgb_hsla([0x1d, 0x4e, 0xd8]),
+        ThemePreset::EditorialInk => rgb_hsla([0x60, 0xa5, 0xfa]),
+        _ => {
+            let mut c = cx.theme().primary;
+            if active.palette.is_light {
+                c.l = c.l.min(0.42);
+            } else {
+                c.l = c.l.max(0.68);
+            }
+            c
+        }
+    }
+}
+
+/// Apple HIG switch active track color (system green on Apple themes, accent on custom palettes).
+pub fn switch_on_color(cx: &App) -> Hsla {
+    let active = active_theme(cx);
+    match active.resolved_preset {
+        ThemePreset::AppleLight => rgb_hsla([0x34, 0xc7, 0x59]),
+        ThemePreset::AppleDark => rgb_hsla([0x30, 0xd1, 0x58]),
+        _ => cx.theme().primary,
+    }
+}
+
+/// Delicate 1px hairline separator matching Apple's translucent `separator` semantic role.
 pub fn settings_hairline(cx: &App) -> Hsla {
     let fg = cx.theme().foreground;
-    fg.opacity(if cx.theme().is_dark() { 0.085 } else { 0.08 })
+    fg.opacity(if cx.theme().is_dark() { 0.11 } else { 0.09 })
 }
 
 /// Neutral hover wash for secondary rows & icons (accent is reserved for active/primary).
 pub fn neutral_hover(cx: &App) -> Hsla {
-    cx.theme().foreground.opacity(if cx.theme().is_dark() { 0.06 } else { 0.05 })
+    cx.theme().foreground.opacity(if cx.theme().is_dark() { 0.07 } else { 0.055 })
 }
 
-/// Returns `(sidebar_bg, content_bg)`: sidebar is subtly darker than content canvas
-/// to establish Pebrel's "window frame vs content board" depth without harsh borders.
+/// Returns `(sidebar_bg, content_bg)`: establishes macOS window chrome vs grouped canvas depth.
 pub fn settings_surfaces(cx: &App) -> (Hsla, Hsla) {
     let active = active_theme(cx);
+    if matches!(
+        active.resolved_preset,
+        ThemePreset::AppleLight
+            | ThemePreset::AppleDark
+            | ThemePreset::EditorialStone
+            | ThemePreset::EditorialInk
+    ) {
+        return (
+            rgb_hsla(active.palette.shell),
+            rgb_hsla(active.palette.background),
+        );
+    }
     let mut content = rgb_hsla(active.palette.background);
     let is_light = active.palette.is_light;
     if is_light {
-        // Slightly recessed warm/cool canvas so elevated white cards pop cleanly
         content.l = (content.l * 0.982).clamp(0.0, 1.0);
         let mut sidebar = rgb_hsla(active.palette.shell);
         sidebar.l = (sidebar.l * 0.975).clamp(0.0, 1.0);
@@ -475,14 +612,20 @@ pub fn settings_surfaces(cx: &App) -> (Hsla, Hsla) {
     }
 }
 
-/// Elevated small pill fill for active navigation rows & segmented thumbs.
+/// Elevated surface fill for grouped cards, active navigation pills, and segmented thumbs.
 pub fn raised_fill(cx: &App) -> Hsla {
     let active = active_theme(cx);
+    match active.resolved_preset {
+        ThemePreset::AppleLight | ThemePreset::EditorialStone => return rgb_hsla([0xff, 0xff, 0xff]),
+        ThemePreset::AppleDark => return rgb_hsla([0x2c, 0x2c, 0x2e]),
+        ThemePreset::EditorialInk => return rgb_hsla([0x1d, 0x26, 0x3b]),
+        _ => {}
+    }
     let base = rgb_hsla(active.palette.background);
     if active.palette.is_light {
-        base.blend(gpui::white().opacity(0.90))
+        base.blend(gpui::white().opacity(0.92))
     } else {
-        base.blend(gpui::white().opacity(0.07))
+        base.blend(gpui::white().opacity(0.08))
     }
 }
 
@@ -490,13 +633,13 @@ fn ring_and_drop(cx: &App, drop_alpha: f32, drop_y: f32, drop_blur: f32) -> Vec<
     if !cx.theme().is_dark() {
         vec![
             BoxShadow {
-                color: hsla(220.0 / 360.0, 0.35, 0.14, 0.06),
+                color: hsla(220.0 / 360.0, 0.25, 0.14, 0.065),
                 offset: point(px(0.0), px(0.0)),
                 blur_radius: px(0.0),
-                spread_radius: px(1.0),
+                spread_radius: px(0.5),
             },
             BoxShadow {
-                color: hsla(220.0 / 360.0, 0.35, 0.14, drop_alpha),
+                color: hsla(220.0 / 360.0, 0.25, 0.14, drop_alpha),
                 offset: point(px(0.0), px(drop_y)),
                 blur_radius: px(drop_blur),
                 spread_radius: px(0.0),
@@ -507,86 +650,81 @@ fn ring_and_drop(cx: &App, drop_alpha: f32, drop_y: f32, drop_blur: f32) -> Vec<
     }
 }
 
-/// Soft shadow for active nav pill on light themes.
+/// Soft shadow for active nav pill and segmented thumb on light themes.
 pub fn raised_shadow(cx: &App) -> Vec<BoxShadow> {
-    ring_and_drop(cx, 0.07, 1.0, 2.5)
+    ring_and_drop(cx, 0.08, 1.0, 3.0)
 }
 
-/// Soft elevation shadow for settings group cards and translation cards on light themes.
+/// Subtle elevation shadow for Apple grouped cards on light themes.
 pub fn card_shadow(cx: &App) -> Vec<BoxShadow> {
-    ring_and_drop(cx, 0.075, 3.0, 10.0)
+    ring_and_drop(cx, 0.055, 2.0, 8.0)
 }
 
-/// Elevated dark-mode glass surface fill (slightly brighter than canvas).
+/// Elevated dark-mode grouped surface fill (Apple `secondarySystemGroupedBackground`).
 pub fn dark_card_fill(cx: &App) -> Hsla {
     let active = active_theme(cx);
+    match active.resolved_preset {
+        ThemePreset::AppleDark => return rgb_hsla([0x26, 0x26, 0x29]),
+        ThemePreset::EditorialInk => return rgb_hsla([0x18, 0x20, 0x30]),
+        _ => {}
+    }
     let mut fill = rgb_hsla(active.palette.background);
-    fill.l = (fill.l + (1.0 - fill.l) * 0.042).min(1.0);
+    fill.l = (fill.l + (1.0 - fill.l) * 0.048).min(1.0);
     fill
 }
 
-/// Pebrel-style group card container:
-/// - Dark mode: lifted surface + subtle 10% white border + delicate 1px top accent sheen.
-/// - Light mode: crisp elevated white surface + ring & drop shadow (hierarchy by light, not heavy borders).
+/// Apple HIG grouped card container:
+/// - Dark mode: lifted `secondarySystemGroupedBackground` surface + hairline border.
+/// - Light mode: crisp `#FFFFFF` elevated card + whisper-soft hairline ring & drop shadow.
 pub fn pebrel_card(cx: &App) -> Div {
     let t = cx.theme();
     if t.is_dark() {
         let fill = dark_card_fill(cx);
-        let sheen = t.primary.blend(gpui::white().opacity(0.70)).opacity(0.14);
         div()
             .relative()
             .flex()
             .flex_col()
             .w_full()
-            .rounded(px(11.0))
+            .rounded(px(12.0))
             .border_1()
             .border_color(gpui::white().opacity(0.09))
             .bg(fill)
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left(px(12.0))
-                    .right(px(12.0))
-                    .h(px(1.0))
-                    .bg(sheen),
-            )
     } else {
         div()
             .relative()
             .flex()
             .flex_col()
             .w_full()
-            .rounded(px(10.0))
+            .rounded(px(12.0))
             .bg(raised_fill(cx))
             .shadow(card_shadow(cx))
     }
 }
 
-/// Applies Pebrel's active selection surface:
-/// - Dark mode: translucent accent glass with top sheen gradient + accent border.
-/// - Light mode: crisp elevated pill with soft shadow (or accent border + halo when `accent_ring`).
+/// Applies Apple HIG active selection surface:
+/// - Dark mode: subtle translucent accent fill with crisp hairline border.
+/// - Light mode: clean elevated pill (or accessible accent outline when `accent_ring`).
 pub fn apply_selected_surface<E: Styled>(el: E, accent_ring: bool, cx: &App) -> E {
     let t = cx.theme();
     if t.is_dark() {
-        let fill = t.primary.opacity(0.16);
-        let top = fill.blend(gpui::white().opacity(0.12));
+        let fill = t.primary.opacity(0.18);
+        let top = fill.blend(gpui::white().opacity(0.08));
         el.border_1()
-            .border_color(t.primary.opacity(0.42))
+            .border_color(t.primary.opacity(0.48))
             .bg(linear_gradient(
                 180.0,
                 linear_color_stop(top, 0.0),
-                linear_color_stop(fill, 0.25),
+                linear_color_stop(fill, 0.35),
             ))
     } else if accent_ring {
         el.border_1()
             .border_color(t.primary)
             .bg(raised_fill(cx))
             .shadow(vec![BoxShadow {
-                color: t.primary.opacity(0.18),
+                color: t.primary.opacity(0.16),
                 offset: point(px(0.0), px(0.0)),
                 blur_radius: px(0.0),
-                spread_radius: px(2.5),
+                spread_radius: px(2.0),
             }])
     } else {
         el.bg(raised_fill(cx)).shadow(raised_shadow(cx))
