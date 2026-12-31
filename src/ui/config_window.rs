@@ -39,7 +39,6 @@ use crate::ui::kbd_chip;
 const SIDEBAR_WIDTH: f32 = 228.0;
 const TITLEBAR_HEIGHT: f32 = 42.0;
 const CONTENT_MAX_WIDTH: f32 = 840.0;
-const CTRL_COL_W: f32 = 248.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConfigTab {
@@ -131,6 +130,7 @@ pub struct ConfigWindow {
     config: ConfigStore,
     history: HistoryStore,
     active_tab: ConfigTab,
+    sidebar_collapsed: bool,
     search_origin_tab: Option<ConfigTab>,
     confirm_reset_all: bool,
     confirm_clear_history: bool,
@@ -255,6 +255,7 @@ impl ConfigWindow {
             config,
             history,
             active_tab: ConfigTab::Services,
+            sidebar_collapsed: false,
             search_origin_tab: None,
             confirm_reset_all: false,
             confirm_clear_history: false,
@@ -367,7 +368,9 @@ impl ConfigWindow {
         }
 
         // Esc cancels pending destructive confirmations or closes inline AI editor (`Agency`)
-        if event.keystroke.key == "escape" {
+        let key = event.keystroke.key.as_str();
+        let mods = event.keystroke.modifiers;
+        if key == "escape" {
             let mut changed = false;
             if self.confirm_reset_all {
                 self.confirm_reset_all = false;
@@ -385,6 +388,39 @@ impl ConfigWindow {
             }
             if changed {
                 cx.notify();
+            }
+            return;
+        }
+
+        // Ctrl+B / Cmd+B toggles collapsible sidebar (`sidebars.md › Best practices`)
+        if (mods.control || mods.platform) && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("b") {
+            self.sidebar_collapsed = !self.sidebar_collapsed;
+            cx.notify();
+            return;
+        }
+
+        // Ctrl+F / Cmd+F reveals sidebar and focuses settings search (`keyboards.md`)
+        if (mods.control || mods.platform) && !mods.alt && !mods.shift && key.eq_ignore_ascii_case("f") {
+            self.sidebar_collapsed = false;
+            self.search_input.update(cx, |s, cx| s.focus(window, cx));
+            cx.notify();
+            return;
+        }
+
+        // Ctrl+1..7 / Cmd+1..7 switches directly between settings panes
+        if (mods.control || mods.platform) && !mods.alt && !mods.shift && key.len() == 1 {
+            if let Some(digit) = key.chars().next().and_then(|c| c.to_digit(10)) {
+                let idx = (digit as usize).saturating_sub(1);
+                if let Some(&tab) = ConfigTab::ALL.get(idx) {
+                    self.active_tab = tab;
+                    self.confirm_reset_all = false;
+                    self.confirm_clear_history = false;
+                    self.confirm_delete_service = None;
+                    if tab == ConfigTab::History {
+                        self.reload_history(cx);
+                    }
+                    cx.notify();
+                }
             }
         }
     }
@@ -518,7 +554,6 @@ impl ConfigWindow {
             .child(left_col)
             .child(
                 div()
-                    .min_w(px(CTRL_COL_W))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
@@ -581,15 +616,29 @@ impl ConfigWindow {
                 let active = self.active_tab == tab;
                 let fg = colors.foreground;
                 let accent_fg = accent_text(cx);
+                let enabled_services_count = if tab == ConfigTab::Services {
+                    Some(
+                        self.config
+                            .get()
+                            .services
+                            .iter()
+                            .filter(|s| s.enabled)
+                            .count(),
+                    )
+                } else {
+                    None
+                };
                 nav_list = nav_list.child(
                     div()
                         .id(SharedString::from(format!("nav-{:?}", tab)))
+                        .relative()
                         .h(px(34.0))
                         .px(px(10.0))
                         .rounded(px(8.0))
                         .flex()
                         .items_center()
-                        .gap(px(10.0))
+                        .justify_between()
+                        .gap(px(8.0))
                         .cursor_pointer()
                         .text_size(px(TEXT_BODY))
                         .font_weight(if active {
@@ -615,16 +664,44 @@ impl ConfigWindow {
                             }
                             cx.notify();
                         }))
+                        // Shape + position active indicator (`accessibility.md › Vision`: never color alone)
+                        .when(active, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    .left(px(2.5))
+                                    .top(px(8.0))
+                                    .bottom(px(8.0))
+                                    .w(px(2.5))
+                                    .rounded_full()
+                                    .bg(colors.primary),
+                            )
+                        })
                         .child(
-                            Icon::new(tab.icon())
-                                .size(px(15.0))
-                                .text_color(if active {
-                                    accent_fg
-                                } else {
-                                    colors.muted_foreground
-                                }),
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(10.0))
+                                .pl(px(if active { 4.0 } else { 0.0 }))
+                                .child(
+                                    Icon::new(tab.icon())
+                                        .size(px(15.0))
+                                        .text_color(if active {
+                                            accent_fg
+                                        } else {
+                                            colors.muted_foreground
+                                        }),
+                                )
+                                .child(tab.label()),
                         )
-                        .child(tab.label()),
+                        .when_some(enabled_services_count, |el, count| {
+                            el.child(
+                                div()
+                                    .text_size(px(TEXT_META))
+                                    .text_color(faint)
+                                    .child(format!("{}", count)),
+                            )
+                        }),
                 );
             }
         }
@@ -842,6 +919,7 @@ impl ConfigWindow {
                 let svc_id = svc.id.clone();
                 let svc_id_del = svc.id.clone();
                 let svc_id_up = svc.id.clone();
+                let svc_id_down = svc.id.clone();
                 let svc_name_del = svc.name.clone();
                 let svc_for_edit = svc.clone();
                 let is_ai = svc.kind.is_ai();
@@ -875,6 +953,7 @@ impl ConfigWindow {
                             .flex()
                             .flex_col()
                             .gap(px(3.0))
+                            .when(!svc.enabled, |el| el.opacity(0.68))
                             .child(
                                 div()
                                     .flex()
@@ -932,6 +1011,29 @@ impl ConfigWindow {
                                                 {
                                                     if p > 0 {
                                                         c.services.swap(p, p - 1);
+                                                    }
+                                                }
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(idx + 1 < total, |el| {
+                                el.child(
+                                    Button::new(SharedString::from(format!("down-{}", svc.id)))
+                                        .xsmall()
+                                        .ghost()
+                                        .icon(IconName::ArrowDown)
+                                        .tooltip("下移优先级")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.config.update(|c| {
+                                                if let Some(p) = c
+                                                    .services
+                                                    .iter()
+                                                    .position(|s| s.id == svc_id_down)
+                                                {
+                                                    if p + 1 < c.services.len() {
+                                                        c.services.swap(p, p + 1);
                                                     }
                                                 }
                                             });
@@ -1121,14 +1223,104 @@ impl ConfigWindow {
             cx,
         );
 
-        // 16-Theme Miniature Visual Picker Card Grid (Apple HIG + Editorial + 12 curated palettes)
+        // 16-Theme Miniature Visual Picker grouped into Featured (Apple / Editorial) & Classic palettes
         let accent_fg = accent_text(cx);
+        let faint = faint_ink(cx);
+        let featured_presets = [
+            ThemePreset::AppleLight,
+            ThemePreset::AppleDark,
+            ThemePreset::EditorialStone,
+            ThemePreset::EditorialInk,
+        ];
+        let classic_presets: Vec<ThemePreset> = ThemePreset::ALL
+            .into_iter()
+            .filter(|p| !featured_presets.contains(p))
+            .collect();
+
+        let render_preset_card = |preset: ThemePreset| {
+            let active = resolved_preset == preset;
+            div()
+                .id(SharedString::from(format!("theme-card-{:?}", preset)))
+                .w(px(172.0))
+                .p(px(7.0))
+                .rounded(px(10.0))
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .gap(px(6.0))
+                .when(active, |el| apply_selected_surface(el, true, cx))
+                .when(!active, |el| {
+                    el.border_1()
+                        .border_color(hairline)
+                        .hover(move |s| s.bg(hover_bg))
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let mode = if preset.is_light() {
+                        ThemePreference::Light
+                    } else {
+                        ThemePreference::Dark
+                    };
+                    this.config.update(|c| {
+                        c.theme_preset = preset;
+                        c.theme = mode;
+                    });
+                    apply_theme(mode, preset, Some(window), cx);
+                    toast_info(window, cx, format!("已切换主题：{}", preset.label()));
+                    cx.notify();
+                }))
+                .child(theme_preview_swatch(preset))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .px(px(2.0))
+                        .child(
+                            div()
+                                .text_size(px(TEXT_META))
+                                .font_weight(if active {
+                                    FontWeight::SEMIBOLD
+                                } else {
+                                    FontWeight::NORMAL
+                                })
+                                .text_color(if active {
+                                    theme.foreground
+                                } else {
+                                    theme.muted_foreground
+                                })
+                                .child(preset.short_label()),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.0))
+                                .child(
+                                    Icon::new(if preset.is_light() {
+                                        IconName::Sun
+                                    } else {
+                                        IconName::Moon
+                                    })
+                                    .size(px(11.0))
+                                    .text_color(if active { accent_fg } else { faint }),
+                                )
+                                .when(active, |el| {
+                                    el.child(
+                                        Icon::new(IconName::Check)
+                                            .size(px(12.0))
+                                            .text_color(accent_fg),
+                                    )
+                                }),
+                        ),
+                )
+        };
+
         let theme_grid_row = div()
             .w_full()
             .p(px(16.0))
             .flex()
             .flex_col()
-            .gap(px(12.0))
+            .gap(px(14.0))
             .child(
                 div()
                     .flex()
@@ -1182,89 +1374,43 @@ impl ConfigWindow {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .gap(px(10.0))
-                    .children(ThemePreset::ALL.into_iter().map(|preset| {
-                        let active = resolved_preset == preset;
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
                         div()
-                            .id(SharedString::from(format!("theme-card-{:?}", preset)))
-                            .w(px(172.0))
-                            .p(px(7.0))
-                            .rounded(px(10.0))
-                            .cursor_pointer()
+                            .text_size(px(TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(faint)
+                            .child("精选推荐"),
+                    )
+                    .child(
+                        div()
                             .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .when(active, |el| apply_selected_surface(el, true, cx))
-                            .when(!active, |el| {
-                                el.border_1()
-                                    .border_color(hairline)
-                                    .hover(move |s| s.bg(hover_bg))
-                            })
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                let mode = if preset.is_light() {
-                                    ThemePreference::Light
-                                } else {
-                                    ThemePreference::Dark
-                                };
-                                this.config.update(|c| {
-                                    c.theme_preset = preset;
-                                    c.theme = mode;
-                                });
-                                apply_theme(mode, preset, Some(window), cx);
-                                toast_info(window, cx, format!("已切换主题：{}", preset.label()));
-                                cx.notify();
-                            }))
-                            .child(theme_preview_swatch(preset))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .px(px(2.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(TEXT_META))
-                                            .font_weight(if active {
-                                                FontWeight::SEMIBOLD
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_color(if active {
-                                                theme.foreground
-                                            } else {
-                                                theme.muted_foreground
-                                            })
-                                            .child(preset.short_label()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(3.0))
-                                            .child(
-                                                Icon::new(if preset.is_light() {
-                                                    IconName::Sun
-                                                } else {
-                                                    IconName::Moon
-                                                })
-                                                .size(px(11.0))
-                                                .text_color(if active {
-                                                    accent_fg
-                                                } else {
-                                                    faint_ink(cx)
-                                                }),
-                                            )
-                                            .when(active, |el| {
-                                                el.child(
-                                                    Icon::new(IconName::Check)
-                                                        .size(px(12.0))
-                                                        .text_color(accent_fg),
-                                                )
-                                            }),
-                                    ),
-                            )
-                    })),
+                            .flex_wrap()
+                            .gap(px(10.0))
+                            .children(featured_presets.into_iter().map(&render_preset_card)),
+                    ),
+            )
+            .child(div().h(px(1.0)).w_full().bg(hairline))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(faint)
+                            .child("经典低饱和配色"),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap(px(10.0))
+                            .children(classic_presets.into_iter().map(render_preset_card)),
+                    ),
             )
             .into_any_element();
 
@@ -2525,27 +2671,34 @@ impl ConfigWindow {
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
+                    .flex_col()
                     .gap(px(14.0))
-                    .children(capabilities.into_iter().map(|(title, desc)| {
+                    .children(capabilities.chunks(2).map(|pair| {
                         div()
-                            .w(px(340.0))
                             .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .child(
+                            .flex_wrap()
+                            .gap(px(16.0))
+                            .children(pair.iter().map(|(title, desc)| {
                                 div()
-                                    .text_size(px(TEXT_BODY))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme.foreground)
-                                    .child(title),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(TEXT_META))
-                                    .text_color(theme.muted_foreground)
-                                    .child(desc),
-                            )
+                                    .flex_1()
+                                    .min_w(px(220.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .child(
+                                        div()
+                                            .text_size(px(TEXT_BODY))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.foreground)
+                                            .child(*title),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(TEXT_META))
+                                            .text_color(theme.muted_foreground)
+                                            .child(*desc),
+                                    )
+                            }))
                     })),
             )
             .into_any_element();
@@ -2702,7 +2855,12 @@ impl Render for ConfigWindow {
         let hairline = settings_hairline(cx);
         let is_light = !theme.is_dark();
 
-        let sidebar = self.render_sidebar(sidebar_bg, cx);
+        let sidebar_visible = !self.sidebar_collapsed;
+        let sidebar = if sidebar_visible {
+            Some(self.render_sidebar(sidebar_bg, cx))
+        } else {
+            None
+        };
         let content = match self.active_tab {
             ConfigTab::Services => self.render_services_tab(cx),
             ConfigTab::General => self.render_general_tab(cx),
@@ -2724,7 +2882,7 @@ impl Render for ConfigWindow {
             .bg(content_bg)
             .text_color(theme.foreground)
             .on_key_down(cx.listener(Self::handle_key_down))
-            // Integrated macOS Split Frameless TitleBar
+            // Integrated macOS Split Frameless TitleBar with Collapsible Sidebar Toggle
             .child(
                 div()
                     .relative()
@@ -2736,15 +2894,19 @@ impl Render for ConfigWindow {
                             .absolute()
                             .inset_0()
                             .flex()
-                            .child(
-                                div()
-                                    .w(px(SIDEBAR_WIDTH))
-                                    .h_full()
-                                    .flex_shrink_0()
-                                    .bg(sidebar_bg),
-                            )
-                            .when(is_light, |el| {
-                                el.child(div().w(px(1.0)).h_full().flex_shrink_0().bg(hairline))
+                            .when(sidebar_visible, |el| {
+                                el.child(
+                                    div()
+                                        .w(px(SIDEBAR_WIDTH))
+                                        .h_full()
+                                        .flex_shrink_0()
+                                        .bg(sidebar_bg),
+                                )
+                                .when(is_light, |el| {
+                                    el.child(
+                                        div().w(px(1.0)).h_full().flex_shrink_0().bg(hairline),
+                                    )
+                                })
                             })
                             .child(div().flex_1().h_full().bg(content_bg)),
                     )
@@ -2761,16 +2923,39 @@ impl Render for ConfigWindow {
                                     .pr(px(12.0))
                                     .child(
                                         div()
-                                            .w(px(SIDEBAR_WIDTH - 12.0))
-                                            .flex_shrink_0()
+                                            .when(sidebar_visible, |el| {
+                                                el.w(px(SIDEBAR_WIDTH - 12.0)).flex_shrink_0()
+                                            })
                                             .flex()
                                             .items_center()
+                                            .justify_between()
+                                            .gap(px(8.0))
                                             .child(
                                                 div()
                                                     .text_size(px(TEXT_BRAND))
                                                     .font_weight(FontWeight::BOLD)
                                                     .text_color(theme.foreground)
                                                     .child("Pot GPUI"),
+                                            )
+                                            .child(
+                                                Button::new("toggle-sidebar-btn")
+                                                    .xsmall()
+                                                    .ghost()
+                                                    .icon(if sidebar_visible {
+                                                        IconName::PanelLeftClose
+                                                    } else {
+                                                        IconName::PanelLeftOpen
+                                                    })
+                                                    .tooltip(if sidebar_visible {
+                                                        "隐藏侧边栏 (Ctrl+B)"
+                                                    } else {
+                                                        "显示侧边栏 (Ctrl+B)"
+                                                    })
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.sidebar_collapsed =
+                                                            !this.sidebar_collapsed;
+                                                        cx.notify();
+                                                    })),
                                             ),
                                     )
                                     .child(
@@ -2801,15 +2986,15 @@ impl Render for ConfigWindow {
                             ),
                     ),
             )
-            // Main Split Body: Sidebar + Centered Scrollable Content Canvas
+            // Main Split Body: Collapsible Sidebar + Centered Scrollable Content Canvas
             .child(
                 div()
                     .flex_1()
                     .min_h_0()
                     .flex()
                     .w_full()
-                    .child(sidebar)
-                    .when(is_light, |el| {
+                    .children(sidebar)
+                    .when(sidebar_visible && is_light, |el| {
                         el.child(div().w(px(1.0)).h_full().flex_shrink_0().bg(hairline))
                     })
                     .child(

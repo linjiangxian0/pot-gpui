@@ -1,6 +1,6 @@
 use gpui::{
-    div, hsla, linear_color_stop, linear_gradient, point, prelude::*, px, App, BoxShadow, Div,
-    Global, Hsla, Rgba, Styled, Window, WindowAppearance,
+    div, hsla, point, prelude::*, px, App, BoxShadow, Div, Global, Hsla, Rgba, Styled, Window,
+    WindowAppearance,
 };
 use gpui_component::{ActiveTheme as _, Theme, ThemeMode};
 
@@ -701,21 +701,35 @@ pub fn pebrel_card(cx: &App) -> Div {
     }
 }
 
+/// Calm recessed workspace surface (used for secondary input zones so elevated
+/// translation result cards clearly take visual priority).
+pub fn recessed_surface(cx: &App) -> Div {
+    let t = cx.theme();
+    let fill = if t.is_dark() {
+        gpui::black().opacity(0.22)
+    } else {
+        t.foreground.opacity(0.032)
+    };
+    div()
+        .relative()
+        .flex()
+        .flex_col()
+        .w_full()
+        .rounded(px(12.0))
+        .border_1()
+        .border_color(settings_hairline(cx))
+        .bg(fill)
+}
+
 /// Applies Apple HIG active selection surface:
-/// - Dark mode: subtle translucent accent fill with crisp hairline border.
+/// - Dark mode: calm translucent accent surface with crisp hairline border (no glossy sheen).
 /// - Light mode: clean elevated pill (or accessible accent outline when `accent_ring`).
 pub fn apply_selected_surface<E: Styled>(el: E, accent_ring: bool, cx: &App) -> E {
     let t = cx.theme();
     if t.is_dark() {
-        let fill = t.primary.opacity(0.18);
-        let top = fill.blend(gpui::white().opacity(0.08));
         el.border_1()
-            .border_color(t.primary.opacity(0.48))
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(top, 0.0),
-                linear_color_stop(fill, 0.35),
-            ))
+            .border_color(t.primary.opacity(0.45))
+            .bg(t.primary.opacity(0.16))
     } else if accent_ring {
         el.border_1()
             .border_color(t.primary)
@@ -731,8 +745,8 @@ pub fn apply_selected_surface<E: Styled>(el: E, accent_ring: bool, cx: &App) -> 
     }
 }
 
-/// Miniature visual preview tile rendered in each theme's own palette
-/// (inspired by Pebrel's `theme_picker.rs`).
+/// Authentic miniature split-workspace preview rendered in each theme's real palette
+/// (sidebar shell + canvas + elevated card + accent primary CTA, zero synthetic dots).
 pub fn theme_preview_swatch(preset: ThemePreset) -> Div {
     let p = palette_for(preset);
     let shell = rgb_hsla(p.shell);
@@ -741,62 +755,84 @@ pub fn theme_preview_swatch(preset: ThemePreset) -> Div {
     let muted = rgb_hsla(p.muted);
     let accent = rgb_hsla(p.accent);
     let line = rgba_hsla(p.line);
+    let card = if p.is_light {
+        rgb_hsla([0xff, 0xff, 0xff])
+    } else {
+        let mut c = bg;
+        c.l = (c.l + (1.0 - c.l) * 0.06).min(1.0);
+        c
+    };
 
     div()
         .w_full()
-        .h(px(62.0))
-        .rounded(px(7.0))
+        .h(px(64.0))
+        .rounded(px(8.0))
         .overflow_hidden()
         .border_1()
         .border_color(fg.opacity(0.10))
-        .bg(shell)
+        .bg(bg)
         .flex()
-        .flex_col()
-        // Mini titlebar strip
+        // Mini Sidebar Rail
         .child(
             div()
-                .h(px(14.0))
-                .px(px(7.0))
+                .w(px(38.0))
+                .h_full()
+                .bg(shell)
+                .border_r_1()
+                .border_color(line.opacity(0.55))
+                .p(px(6.0))
                 .flex()
-                .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(line.opacity(0.6))
+                .flex_col()
+                .gap(px(4.5))
+                .child(div().w(px(20.0)).h(px(3.5)).rounded_full().bg(fg.opacity(0.70)))
                 .child(
                     div()
+                        .mt(px(3.0))
+                        .w_full()
+                        .h(px(8.0))
+                        .rounded(px(3.0))
+                        .bg(accent.opacity(if p.is_light { 0.18 } else { 0.28 }))
+                        .px(px(3.0))
                         .flex()
                         .items_center()
-                        .gap(px(3.0))
-                        .child(div().size(px(4.5)).rounded_full().bg(accent))
-                        .child(div().w(px(24.0)).h(px(3.0)).rounded_full().bg(fg.opacity(0.55))),
+                        .child(div().w(px(14.0)).h(px(2.5)).rounded_full().bg(accent)),
                 )
-                .child(div().w(px(10.0)).h(px(3.0)).rounded_full().bg(muted.opacity(0.5))),
+                .child(div().w(px(18.0)).h(px(2.5)).rounded_full().bg(muted.opacity(0.55)))
+                .child(div().w(px(15.0)).h(px(2.5)).rounded_full().bg(muted.opacity(0.42))),
         )
-        // Mini translation cards area
+        // Mini Canvas + Elevated Card
         .child(
             div()
                 .flex_1()
+                .h_full()
                 .bg(bg)
                 .p(px(7.0))
                 .flex()
                 .flex_col()
-                .justify_between()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(div().w(px(14.0)).h(px(4.0)).rounded_full().bg(accent))
-                        .child(div().w(px(42.0)).h(px(3.5)).rounded_full().bg(fg.opacity(0.75))),
-                )
-                .child(div().w(px(64.0)).h(px(3.5)).rounded_full().bg(muted.opacity(0.6)))
+                .gap(px(5.0))
                 .child(
                     div()
                         .flex()
                         .items_center()
                         .justify_between()
-                        .child(div().w(px(34.0)).h(px(3.5)).rounded_full().bg(fg.opacity(0.45)))
-                        .child(div().w(px(14.0)).h(px(6.0)).rounded(px(3.0)).bg(accent.opacity(0.85))),
+                        .child(div().w(px(32.0)).h(px(4.0)).rounded_full().bg(fg.opacity(0.75)))
+                        .child(div().w(px(18.0)).h(px(7.0)).rounded(px(3.0)).bg(accent)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .w_full()
+                        .rounded(px(5.0))
+                        .bg(card)
+                        .border_1()
+                        .border_color(fg.opacity(if p.is_light { 0.06 } else { 0.09 }))
+                        .p(px(6.0))
+                        .flex()
+                        .flex_col()
+                        .justify_between()
+                        .child(div().w(px(68.0)).h(px(3.5)).rounded_full().bg(fg.opacity(0.68)))
+                        .child(div().w(px(52.0)).h(px(3.0)).rounded_full().bg(muted.opacity(0.65)))
+                        .child(div().w(px(38.0)).h(px(3.0)).rounded_full().bg(muted.opacity(0.45))),
                 ),
         )
 }
