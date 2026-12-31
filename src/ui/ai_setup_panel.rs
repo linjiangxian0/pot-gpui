@@ -5,12 +5,12 @@ use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _};
 
 use crate::config::presets::{
-    build_prompt_pair, GEMINI_SUGGESTED_MODELS, OLLAMA_SUGGESTED_MODELS, OPENAI_PRESETS,
-    PROMPT_STYLES,
+    build_prompt_pair, AiProviderPreset, GEMINI_SUGGESTED_MODELS, OLLAMA_SUGGESTED_MODELS,
+    OPENAI_PRESETS, PROMPT_STYLES,
 };
 use crate::config::{ConfigStore, ServiceInstance, ServiceKind};
 use crate::services::{fetch_models, test_service_connection};
-use crate::system::runtime;
+use crate::system::{open_url, runtime};
 
 #[derive(Debug, Clone)]
 enum TestStatus {
@@ -257,6 +257,39 @@ impl AiSetupPanel {
         });
     }
 
+    fn current_openai_preset(&self) -> Option<&'static AiProviderPreset> {
+        if self.kind == ServiceKind::OpenAiCompat {
+            OPENAI_PRESETS
+                .iter()
+                .find(|p| p.id == self.provider_id)
+                .or_else(|| OPENAI_PRESETS.first())
+        } else {
+            None
+        }
+    }
+
+    fn current_key_url(&self) -> &'static str {
+        match self.kind {
+            ServiceKind::Gemini => "https://aistudio.google.com/apikey",
+            ServiceKind::OpenAiCompat => self
+                .current_openai_preset()
+                .map(|p| p.key_url)
+                .unwrap_or(""),
+            _ => "",
+        }
+    }
+
+    fn current_key_placeholder(&self) -> &'static str {
+        match self.kind {
+            ServiceKind::Gemini => "AIza...",
+            ServiceKind::OpenAiCompat => self
+                .current_openai_preset()
+                .map(|p| p.placeholder)
+                .unwrap_or("sk-..."),
+            _ => "",
+        }
+    }
+
     fn candidate_models(&self) -> Vec<String> {
         if !self.fetched_models.is_empty() {
             return self.fetched_models.iter().take(18).cloned().collect();
@@ -365,6 +398,8 @@ impl Render for AiSetupPanel {
             )
             // Step 2: API Key (skipped for Ollama)
             .when(self.kind != ServiceKind::Ollama, |this| {
+                let key_url = self.current_key_url();
+                let key_hint = self.current_key_placeholder();
                 this.child(
                     div()
                         .flex()
@@ -372,9 +407,26 @@ impl Render for AiSetupPanel {
                         .gap(px(6.0))
                         .child(
                             div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child("2. API Key"),
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!("2. API Key（格式如 {}）", key_hint)),
+                                )
+                                .when(!key_url.is_empty(), |el| {
+                                    el.child(
+                                        Button::new("open-key-url-btn")
+                                            .small()
+                                            .ghost()
+                                            .label("获取 API Key ↗")
+                                            .on_click(move |_, _, _| {
+                                                open_url(key_url);
+                                            }),
+                                    )
+                                }),
                         )
                         .child(Input::new(&self.api_key_input).small().mask_toggle()),
                 )

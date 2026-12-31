@@ -1,11 +1,12 @@
 use chrono::Utc;
 use rusqlite::{params, Connection};
+use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use crate::config::config_dir_path;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HistoryRecord {
     pub id: i64,
     pub source_text: String,
@@ -120,5 +121,60 @@ impl HistoryStore {
         guard.execute("DELETE FROM history", [])?;
         guard.execute("VACUUM", [])?;
         Ok(())
+    }
+
+    pub fn list_all(&self) -> Vec<HistoryRecord> {
+        let guard = self.conn.lock().expect("history db lock");
+        let mut records = Vec::new();
+        let sql = "SELECT id, source_text, result_text, source_lang, target_lang, service_name, timestamp_ms
+                   FROM history ORDER BY timestamp_ms ASC, id ASC";
+        if let Ok(mut stmt) = guard.prepare(sql) {
+            if let Ok(iter) = stmt.query_map([], |row| {
+                Ok(HistoryRecord {
+                    id: row.get(0)?,
+                    source_text: row.get(1)?,
+                    result_text: row.get(2)?,
+                    source_lang: row.get(3)?,
+                    target_lang: row.get(4)?,
+                    service_name: row.get(5)?,
+                    timestamp_ms: row.get(6)?,
+                })
+            }) {
+                for item in iter.flatten() {
+                    records.push(item);
+                }
+            }
+        }
+        records
+    }
+
+    pub fn import_records(&self, records: &[HistoryRecord]) -> anyhow::Result<usize> {
+        let guard = self.conn.lock().expect("history db lock");
+        let mut inserted = 0usize;
+        for rec in records {
+            let exists: i64 = guard
+                .query_row(
+                    "SELECT COUNT(1) FROM history WHERE source_text = ?1 AND result_text = ?2 AND service_name = ?3 AND timestamp_ms = ?4",
+                    params![rec.source_text, rec.result_text, rec.service_name, rec.timestamp_ms],
+                    |row| row.get(0),
+                )
+                .unwrap_or(0);
+            if exists == 0 {
+                guard.execute(
+                    "INSERT INTO history (source_text, result_text, source_lang, target_lang, service_name, timestamp_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        rec.source_text,
+                        rec.result_text,
+                        rec.source_lang,
+                        rec.target_lang,
+                        rec.service_name,
+                        rec.timestamp_ms
+                    ],
+                )?;
+                inserted += 1;
+            }
+        }
+        Ok(inserted)
     }
 }

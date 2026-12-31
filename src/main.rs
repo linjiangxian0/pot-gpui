@@ -15,7 +15,7 @@ use gpui_component::Root;
 use log::info;
 
 use crate::config::ConfigStore;
-use crate::event::{init_event_bus, AppEvent};
+use crate::event::{emit, init_event_bus, AppEvent};
 use crate::storage::history::HistoryStore;
 use crate::system::hotkey::HotkeyController;
 use crate::system::tray::TrayController;
@@ -45,7 +45,7 @@ fn open_or_focus_config(
         }
     }
 
-    let bounds = Bounds::centered(None, size(px(860.0), px(620.0)), cx);
+    let bounds = Bounds::centered(None, size(px(880.0), px(640.0)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(TitlebarOptions {
@@ -69,6 +69,7 @@ fn open_or_update_translate(
     config: ConfigStore,
     history: HistoryStore,
     initial_text: String,
+    auto_translate: bool,
     cx: &mut App,
 ) {
     if let Some((handle, view_entity)) = &registry.translate_window {
@@ -76,7 +77,7 @@ fn open_or_update_translate(
         if handle
             .update(cx, |_, window, cx| {
                 view_entity.update(cx, |view, cx| {
-                    view.set_text_and_translate(text_clone, window, cx);
+                    view.set_text(text_clone, auto_translate, window, cx);
                 });
                 window.activate_window();
             })
@@ -87,7 +88,7 @@ fn open_or_update_translate(
     }
 
     let cfg = config.get();
-    let popup_size = size(px(460.0), px(540.0));
+    let popup_size = size(px(480.0), px(560.0));
     let bounds = if cfg.follow_mouse {
         if let Some((mx, my)) = system::cursor_position() {
             Bounds::new(point(px((mx + 12) as f32), px((my + 12) as f32)), popup_size)
@@ -112,7 +113,9 @@ fn open_or_update_translate(
 
     let mut created_view: Option<Entity<TranslateWindow>> = None;
     if let Ok(handle) = cx.open_window(options, |window, cx| {
-        let view = cx.new(|cx| TranslateWindow::new(config, history, initial_text, window, cx));
+        let view = cx.new(|cx| {
+            TranslateWindow::new(config, history, initial_text, auto_translate, window, cx)
+        });
         created_view = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx))
     }) {
@@ -130,8 +133,7 @@ fn main() {
     let history_store = HistoryStore::open().expect("open history sqlite");
     let cfg_snapshot = config_store.get();
 
-    // Warm up offline language detector in background
-    std::thread::spawn(system::lang_detect::warm_up);
+    system::lang_detect::warm_up();
 
     // Start SnipDo / PopClip / Quicker HTTP server (default 127.0.0.1:60828)
     let event_rx = init_event_bus();
@@ -160,7 +162,7 @@ fn main() {
                 cx,
             );
 
-            // Zero-polling async event dispatcher for SnipDo / Hotkey / Tray events
+            // Zero-polling async event dispatcher for SnipDo / Hotkey / Tray / OCR events
             let cfg_loop = config_store.clone();
             let hist_loop = history_store.clone();
             let reg_loop = registry.clone();
@@ -173,6 +175,7 @@ fn main() {
                                 cfg_loop.clone(),
                                 hist_loop.clone(),
                                 text,
+                                true,
                                 cx,
                             );
                         }
@@ -183,6 +186,7 @@ fn main() {
                                 cfg_loop.clone(),
                                 hist_loop.clone(),
                                 selected,
+                                true,
                                 cx,
                             );
                         }
@@ -192,18 +196,40 @@ fn main() {
                                 cfg_loop.clone(),
                                 hist_loop.clone(),
                                 String::new(),
+                                false,
                                 cx,
                             );
                         }
-                        AppEvent::OcrTranslate { .. } => {
+                        AppEvent::OcrTranslate { translate_after } => {
                             let ocr_lang = cfg_loop.get().ocr_lang;
-                            let text = system::ocr::capture_and_ocr(&ocr_lang)
-                                .unwrap_or_else(|e| format!("OCR 识别失败: {}", e));
+                            std::thread::spawn(move || match system::ocr::select_and_ocr(&ocr_lang) {
+                                Ok(Some(text)) => {
+                                    emit(AppEvent::OcrResult {
+                                        text,
+                                        translate_after,
+                                    });
+                                }
+                                Ok(None) => {
+                                    // User cancelled region selection (ESC / right-click)
+                                }
+                                Err(e) => {
+                                    emit(AppEvent::OcrResult {
+                                        text: format!("OCR 识别失败: {}", e),
+                                        translate_after: false,
+                                    });
+                                }
+                            });
+                        }
+                        AppEvent::OcrResult {
+                            text,
+                            translate_after,
+                        } => {
                             open_or_update_translate(
                                 &mut reg_loop.borrow_mut(),
                                 cfg_loop.clone(),
                                 hist_loop.clone(),
                                 text,
+                                translate_after,
                                 cx,
                             );
                         }
@@ -216,9 +242,11 @@ fn main() {
                             );
                         }
                         AppEvent::ConfigChanged => {
-                            cx.refresh_windows();
+                            let theme = cfg_loop.get().theme;
+                            apply_theme_preference(theme, cx);
                         }
                         AppEvent::Quit => {
+                            system::tts::stop();
                             cx.quit();
                         }
                     });

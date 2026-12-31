@@ -2,9 +2,72 @@ use anyhow::{anyhow, Context};
 use std::path::PathBuf;
 
 use crate::config::config_dir_path;
+use crate::system::region_selector::{select_screen_region, CaptureRegion};
 
-/// Captures the screen where the cursor currently resides and runs native OS OCR.
-pub fn capture_and_ocr(lang: &str) -> anyhow::Result<String> {
+/// Shows interactive region selection overlay (on Windows) and runs native OS OCR.
+/// Returns `Ok(None)` when the user cancels selection with ESC or right-click.
+pub fn select_and_ocr(lang: &str) -> anyhow::Result<Option<String>> {
+    #[cfg(target_os = "windows")]
+    {
+        let Some(region) = select_screen_region() else {
+            return Ok(None);
+        };
+        let text = capture_region_and_ocr(region, lang)?;
+        Ok(Some(text))
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        let text = capture_fullscreen_and_ocr(lang)?;
+        Ok(Some(text))
+    }
+}
+
+/// Captures a specific physical screen rectangle and runs native OS OCR.
+pub fn capture_region_and_ocr(region: CaptureRegion, lang: &str) -> anyhow::Result<String> {
+    let cache_dir = config_dir_path().join("cache");
+    std::fs::create_dir_all(&cache_dir)?;
+    let img_path = cache_dir.join("ocr_capture.png");
+
+    let screens = screenshots::Screen::all().context("获取屏幕列表失败")?;
+    let center_x = region.x + (region.width as i32) / 2;
+    let center_y = region.y + (region.height as i32) / 2;
+
+    // Match the monitor containing the selection center using physical bounds
+    let screen = screens
+        .iter()
+        .copied()
+        .find(|s| {
+            let sf = s.display_info.scale_factor.max(0.5);
+            let px_x = (s.display_info.x as f32 * sf).round() as i32;
+            let px_y = (s.display_info.y as f32 * sf).round() as i32;
+            let px_w = (s.display_info.width as f32 * sf).round() as i32;
+            let px_h = (s.display_info.height as f32 * sf).round() as i32;
+            center_x >= px_x && center_x < px_x + px_w && center_y >= px_y && center_y < px_y + px_h
+        })
+        .or_else(|| screens.first().copied())
+        .ok_or_else(|| anyhow!("未找到可用显示器"))?;
+
+    let sf = screen.display_info.scale_factor.max(0.5);
+    let logical_x = ((region.x as f32 / sf) - screen.display_info.x as f32).round() as i32;
+    let logical_y = ((region.y as f32 / sf) - screen.display_info.y as f32).round() as i32;
+    let logical_w = (region.width as f32 / sf).round().max(4.0) as u32;
+    let logical_h = (region.height as f32 / sf).round().max(4.0) as u32;
+
+    let image = screen
+        .capture_area(logical_x, logical_y, logical_w, logical_h)
+        .context("截取框选区域失败")?;
+    let png = image
+        .to_png(screenshots::Compression::Fast)
+        .context("编码截图失败")?;
+    std::fs::write(&img_path, png).context("保存截图失败")?;
+
+    recognize_image_file(&img_path, lang)
+}
+
+/// Captures the primary screen and runs native OS OCR.
+#[cfg(not(target_os = "windows"))]
+pub fn capture_fullscreen_and_ocr(lang: &str) -> anyhow::Result<String> {
     let cache_dir = config_dir_path().join("cache");
     std::fs::create_dir_all(&cache_dir)?;
     let img_path = cache_dir.join("ocr_capture.png");

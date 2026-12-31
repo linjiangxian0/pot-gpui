@@ -210,6 +210,33 @@ impl Default for HotkeyConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebDavConfig {
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_remote_path")]
+    pub remote_path: String,
+}
+
+fn default_remote_path() -> String {
+    "pot-gpui-backup.json".to_string()
+}
+
+impl Default for WebDavConfig {
+    fn default() -> Self {
+        Self {
+            url: String::new(),
+            username: String::new(),
+            password: String::new(),
+            remote_path: default_remote_path(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppConfig {
     pub theme: ThemePreference,
     pub server_port: u16,
@@ -222,8 +249,12 @@ pub struct AppConfig {
     pub always_on_top: bool,
     pub follow_mouse: bool,
     pub history_enabled: bool,
+    #[serde(default)]
+    pub enter_to_translate: bool,
     pub ocr_lang: String,
     pub hotkeys: HotkeyConfig,
+    #[serde(default)]
+    pub webdav: WebDavConfig,
     pub services: Vec<ServiceInstance>,
 }
 
@@ -241,8 +272,10 @@ impl Default for AppConfig {
             always_on_top: false,
             follow_mouse: true,
             history_enabled: true,
+            enter_to_translate: false,
             ocr_lang: "auto".to_string(),
             hotkeys: HotkeyConfig::default(),
+            webdav: WebDavConfig::default(),
             services: vec![
                 ServiceInstance::new_builtin(ServiceKind::BingFree),
                 ServiceInstance::new_builtin(ServiceKind::GoogleFree),
@@ -287,6 +320,16 @@ impl ConfigStore {
         }
         let _ = self.save();
         crate::event::emit(crate::event::AppEvent::ConfigChanged);
+    }
+
+    pub fn replace_all(&self, new_cfg: AppConfig) -> anyhow::Result<()> {
+        {
+            let mut guard = self.inner.write().expect("config lock");
+            *guard = new_cfg;
+        }
+        self.save()?;
+        crate::event::emit(crate::event::AppEvent::ConfigChanged);
+        Ok(())
     }
 
     pub fn save(&self) -> anyhow::Result<()> {

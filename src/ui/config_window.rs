@@ -1,14 +1,22 @@
+use chrono::{Local, TimeZone};
 use gpui::{div, prelude::*, px, Context, Entity, SharedString, Window};
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::input::{Input, InputState};
 use gpui_component::switch::Switch;
 use gpui_component::{ActiveTheme as _, Sizable as _};
+use std::path::PathBuf;
 
-use crate::config::{AutoCopyMode, ConfigStore, ServiceInstance, ServiceKind, ThemePreference};
+use crate::config::{
+    AutoCopyMode, ConfigStore, ServiceInstance, ServiceKind, ThemePreference, WebDavConfig,
+};
 use crate::event::{emit, AppEvent};
 use crate::services::{language_display_name, SUPPORTED_LANGUAGES};
+use crate::storage::backup::{
+    default_backup_dir, export_to_file, find_latest_local_backup, import_from_file,
+    webdav_download_and_restore, webdav_test, webdav_upload,
+};
 use crate::storage::history::{HistoryRecord, HistoryStore};
-use crate::system::copy_to_clipboard;
+use crate::system::{copy_to_clipboard, open_url, runtime};
 use crate::ui::ai_setup_panel::AiSetupPanel;
 use crate::ui::{apply_theme_preference, badge, section_card};
 
@@ -19,6 +27,7 @@ pub enum ConfigTab {
     Translate,
     Hotkeys,
     History,
+    Backup,
     About,
 }
 
@@ -36,6 +45,15 @@ pub struct ConfigWindow {
     hk_input_input: Entity<InputState>,
     hk_ocr_input: Entity<InputState>,
     history_search_input: Entity<InputState>,
+
+    // Backup & WebDAV form inputs
+    local_backup_path_input: Entity<InputState>,
+    webdav_url_input: Entity<InputState>,
+    webdav_user_input: Entity<InputState>,
+    webdav_pass_input: Entity<InputState>,
+    webdav_path_input: Entity<InputState>,
+    backup_busy: bool,
+    backup_status: Option<(String, bool)>,
 
     history_items: Vec<HistoryRecord>,
     notice: Option<String>,
@@ -73,6 +91,32 @@ impl ConfigWindow {
             InputState::new(window, cx).placeholder("搜索原文或译文…")
         });
 
+        let local_backup_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("留空则使用默认备份目录（支持自定义 JSON 路径）")
+        });
+        let webdav_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("https://dav.jianguoyun.com/dav/pot-gpui")
+                .default_value(cfg.webdav.url.clone())
+        });
+        let webdav_user_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("WebDAV 账号 / 邮箱")
+                .default_value(cfg.webdav.username.clone())
+        });
+        let webdav_pass_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("WebDAV 应用密码")
+                .masked(true)
+                .default_value(cfg.webdav.password.clone())
+        });
+        let webdav_path_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("pot-gpui-backup.json")
+                .default_value(cfg.webdav.remote_path.clone())
+        });
+
         let history_items = history.list_recent("", 50);
 
         Self {
@@ -85,9 +129,31 @@ impl ConfigWindow {
             hk_input_input,
             hk_ocr_input,
             history_search_input,
+            local_backup_path_input,
+            webdav_url_input,
+            webdav_user_input,
+            webdav_pass_input,
+            webdav_path_input,
+            backup_busy: false,
+            backup_status: None,
             history_items,
             notice: None,
         }
+    }
+
+    fn current_webdav_config(&self, cx: &Context<Self>) -> WebDavConfig {
+        WebDavConfig {
+            url: self.webdav_url_input.read(cx).value().trim().to_string(),
+            username: self.webdav_user_input.read(cx).value().trim().to_string(),
+            password: self.webdav_pass_input.read(cx).value().to_string(),
+            remote_path: self.webdav_path_input.read(cx).value().trim().to_string(),
+        }
+    }
+
+    fn save_webdav_config(&mut self, cx: &mut Context<Self>) -> WebDavConfig {
+        let wd = self.current_webdav_config(cx);
+        self.config.update(|c| c.webdav = wd.clone());
+        wd
     }
 
     fn reload_history(&mut self, cx: &Context<Self>) {
@@ -115,6 +181,7 @@ impl ConfigWindow {
             (ConfigTab::Translate, "翻译行为"),
             (ConfigTab::Hotkeys, "全局快捷键"),
             (ConfigTab::History, "翻译历史"),
+            (ConfigTab::Backup, "备份与同步"),
             (ConfigTab::About, "关于应用"),
         ];
 
@@ -661,6 +728,78 @@ impl ConfigWindow {
                                         cx.notify();
                                     })),
                             ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(8.0))
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(div().text_sm().child("翻译浮窗始终置顶 (Always on Top)"))
+                            .child(
+                                Switch::new("sw-topmost")
+                                    .checked(cfg.always_on_top)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.config.update(|c| c.always_on_top = *checked);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(8.0))
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(div().text_sm().child("失去焦点时自动关闭浮窗（未置顶时生效）"))
+                            .child(
+                                Switch::new("sw-close-blur")
+                                    .checked(cfg.close_on_blur)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.config.update(|c| c.close_on_blur = *checked);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(8.0))
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(div().text_sm().child("翻译浮窗跟随鼠标位置弹出"))
+                            .child(
+                                Switch::new("sw-follow-mouse")
+                                    .checked(cfg.follow_mouse)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.config.update(|c| c.follow_mouse = *checked);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .pt(px(8.0))
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .child(div().text_sm().child("按 Enter 直接翻译（关闭时使用 Ctrl+Enter）"))
+                            .child(
+                                Switch::new("sw-enter-translate")
+                                    .checked(cfg.enter_to_translate)
+                                    .on_click(cx.listener(|this, checked: &bool, _, cx| {
+                                        this.config.update(|c| c.enter_to_translate = *checked);
+                                        cx.notify();
+                                    })),
+                            ),
                     ),
             )
     }
@@ -769,6 +908,16 @@ impl ConfigWindow {
                     .children(self.history_items.iter().map(|rec| {
                         let rec_id = rec.id;
                         let copy_text = rec.result_text.clone();
+                        let lang_pair = format!(
+                            "{} → {}",
+                            language_display_name(&rec.source_lang),
+                            language_display_name(&rec.target_lang)
+                        );
+                        let time_str = Local
+                            .timestamp_millis_opt(rec.timestamp_ms)
+                            .single()
+                            .map(|dt| dt.format("%m-%d %H:%M").to_string())
+                            .unwrap_or_default();
                         div()
                             .flex()
                             .flex_col()
@@ -783,7 +932,22 @@ impl ConfigWindow {
                                     .flex()
                                     .items_center()
                                     .justify_between()
-                                    .child(badge(rec.service_name.clone(), true, cx))
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(6.0))
+                                            .child(badge(rec.service_name.clone(), true, cx))
+                                            .child(badge(lang_pair, false, cx))
+                                            .when(!time_str.is_empty(), |el| {
+                                                el.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(time_str),
+                                                )
+                                            }),
+                                    )
                                     .child(
                                         div()
                                             .flex()
@@ -826,6 +990,331 @@ impl ConfigWindow {
                                     .child(rec.result_text.clone()),
                             )
                     })),
+            )
+    }
+
+    fn render_backup_tab(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = cx.theme().colors;
+        let default_dir_str = default_backup_dir().to_string_lossy().to_string();
+        let local_card = section_card(cx);
+        let webdav_card = section_card(cx);
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .when_some(self.backup_status.clone(), |el, (msg, is_ok)| {
+                el.child(
+                    div()
+                        .px(px(12.0))
+                        .py(px(8.0))
+                        .rounded(px(8.0))
+                        .border_1()
+                        .border_color(if is_ok { colors.success } else { colors.danger })
+                        .bg(if is_ok {
+                            colors.success.opacity(0.1)
+                        } else {
+                            colors.danger.opacity(0.1)
+                        })
+                        .text_xs()
+                        .text_color(if is_ok { colors.success } else { colors.danger })
+                        .child(msg),
+                )
+            })
+            // Local Backup Card
+            .child(
+                local_card
+                    .child(div().text_sm().child("本地导出与导入（含全部配置与翻译历史）"))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(colors.muted_foreground)
+                            .child(format!("默认备份目录：{}", default_dir_str)),
+                    )
+                    .child(Input::new(&self.local_backup_path_input).small())
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(
+                                Button::new("local-export-btn")
+                                    .small()
+                                    .primary()
+                                    .label("一键导出本地备份")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let custom = this
+                                            .local_backup_path_input
+                                            .read(cx)
+                                            .value()
+                                            .to_string();
+                                        match export_to_file(
+                                            &this.config,
+                                            &this.history,
+                                            Some(&custom),
+                                        ) {
+                                            Ok(path) => {
+                                                this.backup_status = Some((
+                                                    format!("已导出备份至：{}", path.display()),
+                                                    true,
+                                                ));
+                                            }
+                                            Err(e) => {
+                                                this.backup_status =
+                                                    Some((format!("导出失败：{}", e), false));
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("local-import-btn")
+                                    .small()
+                                    .label("从本地备份恢复")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let custom = this
+                                            .local_backup_path_input
+                                            .read(cx)
+                                            .value()
+                                            .trim()
+                                            .to_string();
+                                        let target = if custom.is_empty() {
+                                            find_latest_local_backup()
+                                        } else {
+                                            Some(PathBuf::from(custom))
+                                        };
+                                        match target {
+                                            Some(path) => {
+                                                match import_from_file(
+                                                    &this.config,
+                                                    &this.history,
+                                                    &path,
+                                                ) {
+                                                    Ok((svc_cnt, hist_cnt)) => {
+                                                        this.reload_history(cx);
+                                                        this.backup_status = Some((
+                                                            format!(
+                                                                "已恢复 {} 个服务配置，新增合并 {} 条历史（来源：{}）",
+                                                                svc_cnt,
+                                                                hist_cnt,
+                                                                path.display()
+                                                            ),
+                                                            true,
+                                                        ));
+                                                    }
+                                                    Err(e) => {
+                                                        this.backup_status = Some((
+                                                            format!("导入失败：{}", e),
+                                                            false,
+                                                        ));
+                                                    }
+                                                }
+                                            }
+                                            None => {
+                                                this.backup_status = Some((
+                                                    "未找到本地备份文件，请先导出或填写 JSON 路径"
+                                                        .to_string(),
+                                                    false,
+                                                ));
+                                            }
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("open-backup-dir-btn")
+                                    .small()
+                                    .ghost()
+                                    .label("打开备份目录")
+                                    .on_click(|_, _, _| {
+                                        let dir = default_backup_dir();
+                                        let _ = std::fs::create_dir_all(&dir);
+                                        open_url(&dir.to_string_lossy());
+                                    }),
+                            ),
+                    ),
+            )
+            // WebDAV Sync Card
+            .child(
+                webdav_card
+                    .child(div().text_sm().child("WebDAV 云端同步（支持坚果云 / Nextcloud / Alist 等）"))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_xs().text_color(colors.muted_foreground).child("WebDAV 目录地址"))
+                            .child(Input::new(&self.webdav_url_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.0))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(div().text_xs().text_color(colors.muted_foreground).child("用户名"))
+                                    .child(Input::new(&self.webdav_user_input).small()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.0))
+                                    .child(div().text_xs().text_color(colors.muted_foreground).child("应用密码"))
+                                    .child(Input::new(&self.webdav_pass_input).small().mask_toggle()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.0))
+                            .child(div().text_xs().text_color(colors.muted_foreground).child("远程备份文件名"))
+                            .child(Input::new(&self.webdav_path_input).small()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(8.0))
+                            .pt(px(4.0))
+                            .child(
+                                Button::new("wd-save-btn")
+                                    .small()
+                                    .ghost()
+                                    .label("保存配置")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.save_webdav_config(cx);
+                                        this.backup_status = Some(("WebDAV 配置已保存".to_string(), true));
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("wd-test-btn")
+                                    .small()
+                                    .label(if self.backup_busy { "处理中…" } else { "测试连接" })
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.backup_busy {
+                                            return;
+                                        }
+                                        let wd = this.save_webdav_config(cx);
+                                        this.backup_busy = true;
+                                        this.backup_status = Some(("正在测试 WebDAV 连接…".to_string(), true));
+                                        cx.notify();
+
+                                        let (tx, rx) = async_channel::bounded(1);
+                                        runtime().spawn(async move {
+                                            let _ = tx.send(webdav_test(wd).await).await;
+                                        });
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(res) = rx.recv().await {
+                                                let _ = this.update(cx, |this, cx| {
+                                                    this.backup_busy = false;
+                                                    this.backup_status = Some(match res {
+                                                        Ok(msg) => (msg, true),
+                                                        Err(e) => (e.to_string(), false),
+                                                    });
+                                                    cx.notify();
+                                                });
+                                            }
+                                            Ok::<_, anyhow::Error>(())
+                                        })
+                                        .detach();
+                                    })),
+                            )
+                            .child(
+                                Button::new("wd-upload-btn")
+                                    .small()
+                                    .primary()
+                                    .label("上传备份到云端")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.backup_busy {
+                                            return;
+                                        }
+                                        let wd = this.save_webdav_config(cx);
+                                        let cfg = this.config.clone();
+                                        let hist = this.history.clone();
+                                        this.backup_busy = true;
+                                        this.backup_status = Some(("正在上传到 WebDAV…".to_string(), true));
+                                        cx.notify();
+
+                                        let (tx, rx) = async_channel::bounded(1);
+                                        runtime().spawn(async move {
+                                            let _ = tx.send(webdav_upload(cfg, hist, wd).await).await;
+                                        });
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(res) = rx.recv().await {
+                                                let _ = this.update(cx, |this, cx| {
+                                                    this.backup_busy = false;
+                                                    this.backup_status = Some(match res {
+                                                        Ok(msg) => (msg, true),
+                                                        Err(e) => (e.to_string(), false),
+                                                    });
+                                                    cx.notify();
+                                                });
+                                            }
+                                            Ok::<_, anyhow::Error>(())
+                                        })
+                                        .detach();
+                                    })),
+                            )
+                            .child(
+                                Button::new("wd-download-btn")
+                                    .small()
+                                    .label("从云端拉取恢复")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.backup_busy {
+                                            return;
+                                        }
+                                        let wd = this.save_webdav_config(cx);
+                                        let cfg = this.config.clone();
+                                        let hist = this.history.clone();
+                                        this.backup_busy = true;
+                                        this.backup_status = Some(("正在从 WebDAV 拉取备份…".to_string(), true));
+                                        cx.notify();
+
+                                        let (tx, rx) = async_channel::bounded(1);
+                                        runtime().spawn(async move {
+                                            let _ = tx
+                                                .send(webdav_download_and_restore(cfg, hist, wd).await)
+                                                .await;
+                                        });
+                                        cx.spawn(async move |this, cx| {
+                                            if let Ok(res) = rx.recv().await {
+                                                let _ = this.update(cx, |this, cx| {
+                                                    this.backup_busy = false;
+                                                    match res {
+                                                        Ok((svc_cnt, hist_cnt)) => {
+                                                            this.reload_history(cx);
+                                                            this.backup_status = Some((
+                                                                format!(
+                                                                    "已从云端恢复 {} 个服务配置，新增合并 {} 条历史",
+                                                                    svc_cnt, hist_cnt
+                                                                ),
+                                                                true,
+                                                            ));
+                                                        }
+                                                        Err(e) => {
+                                                            this.backup_status =
+                                                                Some((e.to_string(), false));
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                            Ok::<_, anyhow::Error>(())
+                                        })
+                                        .detach();
+                                    })),
+                            ),
+                    ),
             )
     }
 
@@ -872,6 +1361,7 @@ impl Render for ConfigWindow {
             ConfigTab::Translate => "翻译行为",
             ConfigTab::Hotkeys => "全局快捷键",
             ConfigTab::History => "翻译历史",
+            ConfigTab::Backup => "备份与同步",
             ConfigTab::About => "关于应用",
         };
 
@@ -883,6 +1373,7 @@ impl Render for ConfigWindow {
             ConfigTab::Translate => self.render_translate_tab(cx).into_any_element(),
             ConfigTab::Hotkeys => self.render_hotkeys_tab(cx).into_any_element(),
             ConfigTab::History => self.render_history_tab(cx).into_any_element(),
+            ConfigTab::Backup => self.render_backup_tab(cx).into_any_element(),
             ConfigTab::About => self.render_about_tab(cx).into_any_element(),
         };
 

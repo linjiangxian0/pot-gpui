@@ -2,7 +2,7 @@ use async_channel::{Receiver, Sender};
 use std::sync::OnceLock;
 
 /// Global event bus bridging background threads (SnipDo HTTP server,
-/// global hotkeys, system tray) into GPUI's main UI loop with zero polling.
+/// global hotkeys, system tray, region OCR) into GPUI's main UI loop with zero polling.
 #[derive(Debug, Clone)]
 pub enum AppEvent {
     /// Open/focus translation popup with the provided text (e.g. from SnipDo `/translate` or `/`)
@@ -11,8 +11,10 @@ pub enum AppEvent {
     SelectionTranslate,
     /// Open translation popup with empty input ready to type
     InputTranslate,
-    /// Capture screen + run system OCR and show/translate text
+    /// Show region selection overlay + run system OCR
     OcrTranslate { translate_after: bool },
+    /// Delivers OCR recognized text back onto the UI thread
+    OcrResult { text: String, translate_after: bool },
     /// Open/focus main Settings window
     OpenConfig,
     /// Config updated on disk/memory; active windows should refresh

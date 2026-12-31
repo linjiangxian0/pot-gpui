@@ -28,21 +28,10 @@ selection = "1.2"
 arboard = "3.4"
 mouse_position = "0.1"
 screenshots = "=0.7.2"
+raw-window-handle = "0.6"
 
-# Local SQLite history & offline language detection
+# Local SQLite history (lightweight offline language detection is built-in without lingua)
 rusqlite = { version = "0.32", features = ["bundled"] }
-lingua = { version = "1.6", default-features = false, features = [
-    "chinese",
-    "japanese",
-    "english",
-    "korean",
-    "french",
-    "spanish",
-    "german",
-    "russian",
-    "italian",
-    "portuguese",
-] }
 
 # Serialization & utilities
 serde = { version = "1", features = ["derive"] }
@@ -59,9 +48,16 @@ urlencoding = "2.1"
 windows = { version = "0.58", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_LibraryLoader",
     "Graphics_Imaging",
     "Media_Ocr",
+    "Media_Core",
+    "Media_Playback",
+    "Media_SpeechSynthesis",
     "Foundation",
+    "Foundation_Collections",
     "Globalization",
     "Storage",
     "Storage_Streams",

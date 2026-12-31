@@ -1,6 +1,6 @@
-use gpui::{div, prelude::*, px, Context, Entity, SharedString, Window};
+use gpui::{div, prelude::*, px, Context, Entity, SharedString, Subscription, Window};
 use gpui_component::button::{Button, ButtonVariants as _};
-use gpui_component::input::{Input, InputState};
+use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{ActiveTheme as _, Sizable as _};
 
 use crate::config::{AutoCopyMode, ConfigStore, ServiceInstance};
@@ -9,7 +9,7 @@ use crate::services::{
     language_display_name, translate_stream, StreamUpdate, SUPPORTED_LANGUAGES,
 };
 use crate::storage::history::HistoryStore;
-use crate::system::{copy_to_clipboard, lang_detect, runtime};
+use crate::system::{copy_to_clipboard, lang_detect, runtime, set_window_always_on_top, tts};
 use crate::ui::badge;
 
 #[derive(Debug, Clone)]
@@ -27,10 +27,15 @@ pub struct TranslateWindow {
     source_input: Entity<InputState>,
     source_lang: String,
     target_lang: String,
+    effective_target: String,
     detected_lang: String,
     cards: Vec<EngineResultCard>,
     generation: u64,
     copied_hint: Option<String>,
+    pinned: bool,
+    has_been_active: bool,
+    is_speaking: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl TranslateWindow {
@@ -38,6 +43,7 @@ impl TranslateWindow {
         config: ConfigStore,
         history: HistoryStore,
         initial_text: String,
+        auto_translate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -51,8 +57,35 @@ impl TranslateWindow {
         let source_input = cx.new(|cx| {
             InputState::new(window, cx)
                 .auto_grow(3, 8)
-                .placeholder("输入要翻译的内容，点击下方「翻译」开始…")
+                .placeholder("输入要翻译的内容（Ctrl+Enter 快捷翻译）…")
                 .default_value(cleaned.clone())
+        });
+
+        let pinned = cfg.always_on_top;
+        set_window_always_on_top(window, pinned);
+
+        // Subscribe to Enter / Ctrl+Enter inside source_input
+        let input_sub = cx.subscribe_in(
+            &source_input,
+            window,
+            |this, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { secondary } = event {
+                    if *secondary || this.config.get().enter_to_translate {
+                        let txt = this.source_input.read(cx).value().to_string();
+                        this.run_translation(txt, cx);
+                    }
+                }
+            },
+        );
+
+        // Enforce real `close_on_blur` when not pinned
+        let activation_sub = cx.observe_window_activation(window, |this, window, _cx| {
+            if window.is_window_active() {
+                this.has_been_active = true;
+            } else if this.has_been_active && !this.pinned && this.config.get().close_on_blur {
+                tts::stop();
+                window.remove_window();
+            }
         });
 
         let mut this = Self {
@@ -60,22 +93,28 @@ impl TranslateWindow {
             history,
             source_input,
             source_lang: cfg.source_lang,
-            target_lang: cfg.target_lang,
+            target_lang: cfg.target_lang.clone(),
+            effective_target: cfg.target_lang,
             detected_lang: String::new(),
             cards: Vec::new(),
             generation: 0,
             copied_hint: None,
+            pinned,
+            has_been_active: window.is_window_active(),
+            is_speaking: false,
+            _subscriptions: vec![input_sub, activation_sub],
         };
 
-        if !cleaned.trim().is_empty() {
+        if auto_translate && !cleaned.trim().is_empty() {
             this.run_translation(cleaned, cx);
         }
         this
     }
 
-    pub fn set_text_and_translate(
+    pub fn set_text(
         &mut self,
         text: String,
+        auto_translate: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -88,11 +127,15 @@ impl TranslateWindow {
         self.source_input.update(cx, |s, cx| {
             s.set_value(cleaned.clone(), window, cx);
         });
-        if !cleaned.trim().is_empty() {
+        if auto_translate && !cleaned.trim().is_empty() {
             self.run_translation(cleaned, cx);
         } else {
             self.cards.clear();
-            self.detected_lang.clear();
+            self.detected_lang = if cleaned.trim().is_empty() {
+                String::new()
+            } else {
+                lang_detect::detect_language(&cleaned).to_string()
+            };
             cx.notify();
         }
     }
@@ -114,6 +157,7 @@ impl TranslateWindow {
         } else {
             self.target_lang.clone()
         };
+        self.effective_target = effective_target.clone();
 
         if cfg.auto_copy == AutoCopyMode::Source {
             let _ = copy_to_clipboard(&trimmed);
@@ -300,6 +344,7 @@ impl Render for TranslateWindow {
         } else {
             Some(language_display_name(&self.detected_lang))
         };
+        let target_tts_lang = self.effective_target.clone();
 
         div()
             .flex()
@@ -331,6 +376,43 @@ impl Render for TranslateWindow {
                             .flex()
                             .items_center()
                             .gap(px(4.0))
+                            .when(self.is_speaking, |el| {
+                                el.child(
+                                    Button::new("stop-tts-btn")
+                                        .small()
+                                        .ghost()
+                                        .label("停止朗读")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            tts::stop();
+                                            this.is_speaking = false;
+                                            this.copied_hint = None;
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("quick-ocr-btn")
+                                    .small()
+                                    .ghost()
+                                    .label("框选 OCR")
+                                    .on_click(|_, _, _| {
+                                        emit(AppEvent::OcrTranslate {
+                                            translate_after: true,
+                                        });
+                                    }),
+                            )
+                            .child(
+                                Button::new("pin-window-btn")
+                                    .small()
+                                    .when(self.pinned, |b| b.primary())
+                                    .when(!self.pinned, |b| b.ghost())
+                                    .label(if self.pinned { "已置顶" } else { "置顶" })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pinned = !this.pinned;
+                                        set_window_always_on_top(window, this.pinned);
+                                        cx.notify();
+                                    })),
+                            )
                             .child(
                                 Button::new("open-settings-btn")
                                     .small()
@@ -366,6 +448,28 @@ impl Render for TranslateWindow {
                                     .items_center()
                                     .gap(px(4.0))
                                     .child(
+                                        Button::new("src-speak")
+                                            .small()
+                                            .ghost()
+                                            .label("朗读")
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                let txt = this.source_input.read(cx).value().to_string();
+                                                if !txt.trim().is_empty() {
+                                                    let lang = if this.source_lang != "auto" {
+                                                        this.source_lang.clone()
+                                                    } else if !this.detected_lang.is_empty() {
+                                                        this.detected_lang.clone()
+                                                    } else {
+                                                        lang_detect::detect_language(&txt).to_string()
+                                                    };
+                                                    tts::speak(&txt, &lang);
+                                                    this.is_speaking = true;
+                                                    this.copied_hint = Some("正在朗读原文".to_string());
+                                                    cx.notify();
+                                                }
+                                            })),
+                                    )
+                                    .child(
                                         Button::new("src-copy")
                                             .small()
                                             .ghost()
@@ -397,6 +501,8 @@ impl Render for TranslateWindow {
                                             .ghost()
                                             .label("清空")
                                             .on_click(cx.listener(|this, _, window, cx| {
+                                                tts::stop();
+                                                this.is_speaking = false;
                                                 this.source_input.update(cx, |s, cx| {
                                                     s.set_value("", window, cx);
                                                 });
@@ -466,6 +572,8 @@ impl Render for TranslateWindow {
                     .gap(px(8.0))
                     .children(self.cards.iter().enumerate().map(|(idx, card)| {
                         let out_for_copy = card.output.clone();
+                        let out_for_tts = card.output.clone();
+                        let tts_lang = target_tts_lang.clone();
                         let model_tag = if card.service.kind.is_ai() && !card.service.model.is_empty()
                         {
                             Some(card.service.model.clone())
@@ -564,6 +672,20 @@ impl Render for TranslateWindow {
                                         .py(px(5.0))
                                         .border_t_1()
                                         .border_color(theme.border)
+                                        .child(
+                                            Button::new(SharedString::from(format!("tts-res-{}", idx)))
+                                                .small()
+                                                .ghost()
+                                                .label("朗读")
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if !out_for_tts.is_empty() {
+                                                        tts::speak(&out_for_tts, &tts_lang);
+                                                        this.is_speaking = true;
+                                                        this.copied_hint = Some("正在朗读译文".to_string());
+                                                        cx.notify();
+                                                    }
+                                                })),
+                                        )
                                         .child(
                                             Button::new(SharedString::from(format!("copy-res-{}", idx)))
                                                 .small()
