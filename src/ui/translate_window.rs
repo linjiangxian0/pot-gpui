@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use gpui::{
     div, prelude::*, px, relative, Context, Entity, FontWeight, KeyDownEvent, SharedString,
@@ -49,6 +49,7 @@ pub struct TranslateWindow {
     pinned: bool,
     render_markdown: bool,
     has_been_active: bool,
+    opened_or_updated_at: Instant,
     is_speaking: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -97,7 +98,11 @@ impl TranslateWindow {
         let activation_sub = cx.observe_window_activation(window, |this, window, _cx| {
             if window.is_window_active() {
                 this.has_been_active = true;
-            } else if this.has_been_active && !this.pinned && this.config.get().close_on_blur {
+            } else if this.has_been_active
+                && !this.pinned
+                && this.config.get().close_on_blur
+                && this.opened_or_updated_at.elapsed() >= Duration::from_millis(500)
+            {
                 tts::stop();
                 window.remove_window();
             }
@@ -125,6 +130,7 @@ impl TranslateWindow {
             pinned,
             render_markdown: cfg.render_markdown,
             has_been_active: window.is_window_active(),
+            opened_or_updated_at: Instant::now(),
             is_speaking: false,
             _subscriptions: vec![input_sub, activation_sub, appearance_sub, source_copy_obs],
         };
@@ -135,6 +141,10 @@ impl TranslateWindow {
         this
     }
 
+    pub fn is_pinned(&self) -> bool {
+        self.pinned
+    }
+
     pub fn set_text(
         &mut self,
         text: String,
@@ -142,6 +152,7 @@ impl TranslateWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.opened_or_updated_at = Instant::now();
         let cfg = self.config.get();
         self.render_markdown = cfg.render_markdown;
         let cleaned = if cfg.delete_newline {

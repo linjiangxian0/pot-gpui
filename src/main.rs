@@ -70,13 +70,21 @@ fn open_or_update_translate(
     auto_translate: bool,
     cx: &mut App,
 ) {
+    let cfg = config.get();
+
     if let Some((handle, view_entity)) = &registry.translate_window {
         let text_clone = initial_text.clone();
+        let follow_mouse = cfg.follow_mouse;
         if handle
             .update(cx, |_, window, cx| {
-                view_entity.update(cx, |view, cx| {
+                let pinned = view_entity.update(cx, |view, cx| {
                     view.set_text(text_clone, auto_translate, window, cx);
+                    view.is_pinned()
                 });
+                if follow_mouse {
+                    system::position_window_near_cursor(window);
+                }
+                system::bring_window_to_front(window, pinned);
                 window.activate_window();
             })
             .is_ok()
@@ -85,9 +93,10 @@ fn open_or_update_translate(
         }
     }
 
-    let cfg = config.get();
     let popup_size = size(px(500.0), px(580.0));
-    let bounds = if cfg.follow_mouse {
+    let follow_mouse = cfg.follow_mouse;
+    let always_on_top = cfg.always_on_top;
+    let bounds = if cfg!(not(target_os = "windows")) && follow_mouse {
         if let Some((mx, my)) = system::cursor_position() {
             Bounds::new(
                 point(px((mx + 12) as f32), px((my + 12) as f32)),
@@ -111,12 +120,22 @@ fn open_or_update_translate(
     let mut created_view: Option<Entity<TranslateWindow>> = None;
     if let Ok(handle) = cx.open_window(options, |window, cx| {
         system::set_window_icon(window);
+        if follow_mouse {
+            system::position_window_near_cursor(window);
+        }
         let view = cx.new(|cx| {
             TranslateWindow::new(config, history, initial_text, auto_translate, window, cx)
         });
         created_view = Some(view.clone());
         cx.new(|cx| Root::new(view, window, cx))
     }) {
+        let _ = handle.update(cx, |_, window, _| {
+            if follow_mouse {
+                system::position_window_near_cursor(window);
+            }
+            system::bring_window_to_front(window, always_on_top);
+            window.activate_window();
+        });
         if let Some(v) = created_view {
             registry.translate_window = Some((handle, v));
         }
@@ -132,6 +151,7 @@ fn main() {
     let cfg_snapshot = config_store.get();
 
     system::lang_detect::warm_up();
+    services::sync_http_proxy(&cfg_snapshot.proxy);
 
     // Start SnipDo / PopClip / Quicker HTTP server (default 127.0.0.1:60828)
     let event_rx = init_event_bus();
@@ -249,6 +269,7 @@ fn main() {
                         AppEvent::ConfigChanged => {
                             let current = cfg_loop.get();
                             apply_theme_preference(current.theme, current.theme_preset, cx);
+                            services::sync_http_proxy(&current.proxy);
                             hk_loop.borrow_mut().reload(&current.hotkeys);
                         }
                         AppEvent::Quit => {

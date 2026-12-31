@@ -122,9 +122,8 @@ fn build_webdav_target_url(cfg: &WebDavConfig) -> anyhow::Result<String> {
 }
 
 fn webdav_client() -> anyhow::Result<reqwest::Client> {
-    Ok(reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
-        .build()?)
+    let proxy = crate::services::current_proxy_config();
+    crate::services::build_http_client(&proxy, Duration::from_secs(10), Duration::from_secs(20))
 }
 
 pub async fn webdav_test(cfg: WebDavConfig) -> anyhow::Result<String> {

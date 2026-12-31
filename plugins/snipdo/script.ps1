@@ -11,11 +11,12 @@ if ([string]::IsNullOrWhiteSpace($PLAIN_TEXT)) {
 
 $port = 60828
 $cfgPath = Join-Path $env:APPDATA "pot-gpui\config.json"
-if (Test-Path -LiteralPath $cfgPath) {
+if ([System.IO.File]::Exists($cfgPath)) {
     try {
-        $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($null -ne $cfg.server_port) {
-            $parsedPort = [int]$cfg.server_port
+        $raw = [System.IO.File]::ReadAllText($cfgPath, [System.Text.Encoding]::UTF8)
+        $m = [regex]::Match($raw, '"server_port"\s*:\s*(\d+)')
+        if ($m.Success) {
+            $parsedPort = [int]$m.Groups[1].Value
             if ($parsedPort -ge 1 -and $parsedPort -le 65535) {
                 $port = $parsedPort
             }
@@ -25,12 +26,32 @@ if (Test-Path -LiteralPath $cfgPath) {
     }
 }
 
-$encode_text = [System.Text.Encoding]::UTF8.GetBytes($PLAIN_TEXT)
+$body = [System.Text.Encoding]::UTF8.GetBytes($PLAIN_TEXT)
+$header = [System.Text.Encoding]::ASCII.GetBytes(
+    "POST /translate HTTP/1.1`r`nHost: 127.0.0.1:$port`r`nContent-Type: text/plain; charset=utf-8`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n"
+)
 
-Invoke-WebRequest `
-    -Uri "http://127.0.0.1:$port/translate" `
-    -Method POST `
-    -Body $encode_text `
-    -ContentType "text/plain; charset=utf-8" `
-    -TimeoutSec 5 `
-    -UseBasicParsing | Out-Null
+$client = $null
+try {
+    $client = New-Object System.Net.Sockets.TcpClient
+    $client.NoDelay = $true
+    $ar = $client.BeginConnect("127.0.0.1", $port, $null, $null)
+    if (-not $ar.AsyncWaitHandle.WaitOne(1500, $false)) {
+        exit 0
+    }
+    $client.EndConnect($ar)
+    $stream = $client.GetStream()
+    $stream.WriteTimeout = 1500
+    $stream.ReadTimeout = 1500
+    $stream.Write($header, 0, $header.Length)
+    $stream.Write($body, 0, $body.Length)
+    $stream.Flush()
+    $buf = New-Object byte[] 64
+    $null = $stream.Read($buf, 0, $buf.Length)
+} catch {
+    # Ignore connection errors if Pot GPUI is not running
+} finally {
+    if ($null -ne $client) {
+        $client.Close()
+    }
+}

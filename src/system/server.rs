@@ -1,6 +1,6 @@
 use log::{info, warn};
 use std::thread;
-use tiny_http::{Request, Response, Server};
+use tiny_http::{Header, Request, Response, Server};
 
 use crate::event::{emit, AppEvent};
 
@@ -21,9 +21,21 @@ pub fn start_http_server(port: u16) {
         };
 
         for request in server.incoming_requests() {
-            handle_request(request);
+            // Handle each request concurrently so a stalled keep-alive socket
+            // can never block subsequent SnipDo triggers.
+            thread::spawn(move || {
+                handle_request(request);
+            });
         }
     });
+}
+
+fn close_response(body: &str, status: u16) -> Response<std::io::Cursor<Vec<u8>>> {
+    let mut resp = Response::from_string(body).with_status_code(status);
+    if let Ok(hdr) = Header::from_bytes(&b"Connection"[..], &b"close"[..]) {
+        resp.add_header(hdr);
+    }
+    resp
 }
 
 fn handle_request(mut request: Request) {
@@ -40,35 +52,35 @@ fn handle_request(mut request: Request) {
             } else {
                 emit(AppEvent::InputTranslate);
             }
-            let _ = request.respond(Response::from_string("ok"));
+            let _ = request.respond(close_response("ok", 200));
         }
         "/selection_translate" => {
             emit(AppEvent::SelectionTranslate);
-            let _ = request.respond(Response::from_string("ok"));
+            let _ = request.respond(close_response("ok", 200));
         }
         "/input_translate" => {
             emit(AppEvent::InputTranslate);
-            let _ = request.respond(Response::from_string("ok"));
+            let _ = request.respond(close_response("ok", 200));
         }
         "/ocr_recognize" | "/ocr_recognize?screenshot=false" | "/ocr_recognize?screenshot=true" => {
             emit(AppEvent::OcrTranslate {
                 translate_after: false,
             });
-            let _ = request.respond(Response::from_string("ok"));
+            let _ = request.respond(close_response("ok", 200));
         }
         "/ocr_translate" | "/ocr_translate?screenshot=false" | "/ocr_translate?screenshot=true" => {
             emit(AppEvent::OcrTranslate {
                 translate_after: true,
             });
-            let _ = request.respond(Response::from_string("ok"));
+            let _ = request.respond(close_response("ok", 200));
         }
         "/config" => {
             emit(AppEvent::OpenConfig);
-            let _ = request.respond(Response::from_string("ok"));
+            let _ = request.respond(close_response("ok", 200));
         }
         _ => {
             warn!("Unknown HTTP route: {}", url);
-            let _ = request.respond(Response::from_string("not found").with_status_code(404));
+            let _ = request.respond(close_response("not found", 404));
         }
     }
 }

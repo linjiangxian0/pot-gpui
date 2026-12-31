@@ -149,6 +149,115 @@ pub fn set_window_always_on_top(window: &gpui::Window, topmost: bool) {
 #[cfg(not(target_os = "windows"))]
 pub fn set_window_always_on_top(_window: &gpui::Window, _topmost: bool) {}
 
+/// Reliably surfaces a popup window above the active foreground app on Windows
+/// (even when triggered from a background process such as SnipDo or a global hotkey).
+#[cfg(target_os = "windows")]
+pub fn bring_window_to_front(window: &gpui::Window, pinned: bool) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        BringWindowToTop, IsIconic, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_NOTOPMOST,
+        HWND_TOPMOST, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_RESTORE, SW_SHOW,
+    };
+
+    if let Ok(handle) = HasWindowHandle::window_handle(window) {
+        if let RawWindowHandle::Win32(win32) = handle.as_raw() {
+            let hwnd = HWND(win32.hwnd.get() as *mut _);
+            unsafe {
+                if IsIconic(hwnd).as_bool() {
+                    let _ = ShowWindow(hwnd, SW_RESTORE);
+                }
+                let _ = ShowWindow(hwnd, SW_SHOW);
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW;
+                let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags);
+                if !pinned {
+                    let _ = SetWindowPos(hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+                }
+                let _ = BringWindowToTop(hwnd);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn bring_window_to_front(_window: &gpui::Window, _pinned: bool) {}
+
+/// Positions a popup window near the current cursor in exact physical coordinates,
+/// clamped inside the monitor's visible work area (DPI- & multi-monitor-safe).
+#[cfg(target_os = "windows")]
+pub fn position_window_near_cursor(window: &gpui::Window) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows::Win32::Foundation::{HWND, POINT, RECT};
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromPoint, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetCursorPos, GetWindowRect, SetWindowPos, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER,
+    };
+
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::Win32(win32) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(win32.hwnd.get() as *mut _);
+
+    unsafe {
+        let mut cursor = POINT::default();
+        if GetCursorPos(&mut cursor).is_err() {
+            return;
+        }
+        let mut rect = RECT::default();
+        if GetWindowRect(hwnd, &mut rect).is_err() {
+            return;
+        }
+        let win_w = (rect.right - rect.left).max(1);
+        let win_h = (rect.bottom - rect.top).max(1);
+
+        let monitor = MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if !GetMonitorInfoW(monitor, &mut mi).as_bool() {
+            return;
+        }
+
+        let work = mi.rcWork;
+        let margin = 12;
+        let offset = 14;
+
+        let mut x = cursor.x + offset;
+        if x + win_w > work.right - margin {
+            x = cursor.x - win_w - offset;
+        }
+        let max_x = (work.right - win_w - margin).max(work.left + margin);
+        x = x.clamp(work.left + margin, max_x);
+
+        let mut y = cursor.y + offset;
+        if y + win_h > work.bottom - margin {
+            y = cursor.y - win_h - offset;
+        }
+        let max_y = (work.bottom - win_h - margin).max(work.top + margin);
+        y = y.clamp(work.top + margin, max_y);
+
+        let _ = SetWindowPos(
+            hwnd,
+            HWND(std::ptr::null_mut()),
+            x,
+            y,
+            0,
+            0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn position_window_near_cursor(_window: &gpui::Window) {}
+
 /// Applies the embedded multi-resolution app icon (resource ID 1) to a GPUI window's
 /// taskbar button, Alt-Tab card, and window chrome (`WM_SETICON`).
 #[cfg(target_os = "windows")]

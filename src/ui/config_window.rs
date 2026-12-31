@@ -8,11 +8,14 @@ use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _, TitleBar};
 use std::path::PathBuf;
 
 use crate::config::{
-    AppConfig, AutoCopyMode, ConfigStore, HotkeyConfig, ServiceInstance, ServiceKind,
-    ThemePreference, ThemePreset, UiDensity, WebDavConfig,
+    AppConfig, AutoCopyMode, ConfigStore, HotkeyConfig, ProxyConfig, ProxyMode, ServiceInstance,
+    ServiceKind, ThemePreference, ThemePreset, UiDensity, WebDavConfig,
 };
 use crate::event::{emit, AppEvent};
-use crate::services::{language_display_name, SUPPORTED_LANGUAGES};
+use crate::services::{
+    build_http_client, language_display_name, sync_http_proxy, test_proxy_connection,
+    SUPPORTED_LANGUAGES,
+};
 use crate::storage::backup::{
     default_backup_dir, export_to_file, find_latest_local_backup, import_from_file,
     webdav_download_and_restore, webdav_test, webdav_upload,
@@ -25,9 +28,9 @@ use crate::system::{
 };
 use crate::ui::ai_setup_panel::AiSetupPanel;
 use crate::ui::theme::{
-    accent_text, active_theme, apply_selected_surface, apply_theme, faint_ink, neutral_hover,
-    pebrel_card, settings_hairline, settings_surfaces, theme_preview_swatch, TEXT_BODY, TEXT_BRAND,
-    TEXT_LEAD, TEXT_META, TEXT_PANE_TITLE,
+    accent_text, active_theme, apply_selected_surface, apply_theme, danger_text, faint_ink,
+    neutral_hover, pebrel_card, settings_hairline, settings_surfaces, theme_preview_swatch,
+    TEXT_BODY, TEXT_BRAND, TEXT_LEAD, TEXT_META, TEXT_PANE_TITLE,
 };
 use crate::ui::widgets::{
     desc_styled_text, render_toast_layer, toast_error, toast_info, toast_success, toast_warning,
@@ -45,17 +48,19 @@ pub enum ConfigTab {
     General,
     Translate,
     Hotkeys,
+    Proxy,
     History,
     Backup,
     About,
 }
 
 impl ConfigTab {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Services,
         Self::General,
         Self::Translate,
         Self::Hotkeys,
+        Self::Proxy,
         Self::History,
         Self::Backup,
         Self::About,
@@ -67,6 +72,7 @@ impl ConfigTab {
             Self::General => "常规与外观",
             Self::Translate => "翻译行为",
             Self::Hotkeys => "全局快捷键",
+            Self::Proxy => "网络代理",
             Self::History => "翻译历史",
             Self::Backup => "备份与同步",
             Self::About => "关于应用",
@@ -79,6 +85,7 @@ impl ConfigTab {
             Self::General => "定制外观配色、界面密度与本地 HTTP 扩展端口",
             Self::Translate => "配置默认语言对、Markdown 渲染与浮窗交互行为",
             Self::Hotkeys => "点击键帽录制全局热键，修改后立即生效",
+            Self::Proxy => "配置系统代理、直连或自定义 HTTP / SOCKS5 代理，修改后即时生效",
             Self::History => "检索、复用或管理本地保存的翻译记录",
             Self::Backup => "导出本地 JSON 备份或通过 WebDAV 云端同步配置",
             Self::About => "查看应用版本信息与本地配置文件位置",
@@ -89,7 +96,7 @@ impl ConfigTab {
         match self {
             Self::Services | Self::General => "核心",
             Self::Translate | Self::Hotkeys => "工作流",
-            Self::History | Self::Backup | Self::About => "数据与系统",
+            Self::Proxy | Self::History | Self::Backup | Self::About => "数据与系统",
         }
     }
 
@@ -97,8 +104,9 @@ impl ConfigTab {
         match self {
             Self::Services => IconName::Bot,
             Self::General => IconName::Palette,
-            Self::Translate => IconName::Globe,
+            Self::Translate => IconName::ALargeSmall,
             Self::Hotkeys => IconName::SquareTerminal,
+            Self::Proxy => IconName::Globe,
             Self::History => IconName::BookOpen,
             Self::Backup => IconName::Inbox,
             Self::About => IconName::Info,
@@ -111,6 +119,7 @@ impl ConfigTab {
             Self::General => "常规 外观 主题 theme apple editorial stone ink 浅色 深色 跟随系统 nord warm sand catppuccin breeze mint silver slate glass 密度 compact standard 重置 恢复默认 端口 port 60828 snipdo popclip quicker http 插件 pbar 扩展 安装 导出",
             Self::Translate => "翻译 行为 语言 目标语言 第二语言 markdown 渲染 自动复制 copy 换行 pdf 置顶 always on top 失焦 关闭 鼠标 跟随 enter 回车",
             Self::Hotkeys => "全局 快捷键 热键 hotkey shortcut keymap 划词 输入 截图 ocr 录制 alt ctrl shift",
+            Self::Proxy => "网络 代理 proxy http https socks socks5 clash v2ray mihomo singbox 直连 系统代理 绕过 no_proxy 连通性",
             Self::History => "历史 记录 history sqlite 搜索 译文 原文 清空",
             Self::Backup => "备份 同步 backup sync 导出 导入 json webdav 坚果云 nextcloud alist 云端 恢复",
             Self::About => "关于 应用 about version 版本 配置文件 路径 rust gpui apple hig",
@@ -149,6 +158,14 @@ pub struct ConfigWindow {
     port_input: Entity<InputState>,
     history_search_input: Entity<InputState>,
 
+    // Network proxy form inputs
+    proxy_url_input: Entity<InputState>,
+    proxy_user_input: Entity<InputState>,
+    proxy_pass_input: Entity<InputState>,
+    proxy_no_proxy_input: Entity<InputState>,
+    proxy_busy: bool,
+    proxy_status: Option<(String, bool)>,
+
     // Backup & WebDAV form inputs
     local_backup_path_input: Entity<InputState>,
     webdav_url_input: Entity<InputState>,
@@ -181,6 +198,28 @@ impl ConfigWindow {
         });
         let history_search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("实时搜索原文或译文…")
+        });
+
+        let proxy_url_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("http://127.0.0.1:7890 或 socks5://127.0.0.1:10808")
+                .default_value(cfg.proxy.url.clone())
+        });
+        let proxy_user_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("代理用户名（留空表示无需认证）")
+                .default_value(cfg.proxy.username.clone())
+        });
+        let proxy_pass_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("代理密码（可选）")
+                .masked(true)
+                .default_value(cfg.proxy.password.clone())
+        });
+        let proxy_no_proxy_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("localhost,127.0.0.1,::1")
+                .default_value(cfg.proxy.no_proxy.clone())
         });
 
         let local_backup_path_input = cx.new(|cx| {
@@ -265,6 +304,12 @@ impl ConfigWindow {
             ai_editor: None,
             port_input,
             history_search_input,
+            proxy_url_input,
+            proxy_user_input,
+            proxy_pass_input,
+            proxy_no_proxy_input,
+            proxy_busy: false,
+            proxy_status: None,
             local_backup_path_input,
             webdav_url_input,
             webdav_user_input,
@@ -313,6 +358,78 @@ impl ConfigWindow {
         let wd = self.current_webdav_config(cx);
         self.config.update(|c| c.webdav = wd.clone());
         wd
+    }
+
+    fn current_proxy_config(&self, cx: &Context<Self>) -> ProxyConfig {
+        let mode = self.config.get().proxy.mode;
+        ProxyConfig {
+            mode,
+            url: self.proxy_url_input.read(cx).value().trim().to_string(),
+            username: self.proxy_user_input.read(cx).value().trim().to_string(),
+            password: self.proxy_pass_input.read(cx).value().to_string(),
+            no_proxy: self
+                .proxy_no_proxy_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string(),
+        }
+    }
+
+    fn save_proxy_config(&mut self, cx: &mut Context<Self>) -> Result<ProxyConfig, String> {
+        let proxy = self.current_proxy_config(cx);
+        if proxy.mode == ProxyMode::Custom {
+            if let Err(err) = build_http_client(
+                &proxy,
+                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(10),
+            ) {
+                return Err(err.to_string());
+            }
+        }
+        self.config.update(|c| c.proxy = proxy.clone());
+        sync_http_proxy(&proxy);
+        Ok(proxy)
+    }
+
+    fn trigger_proxy_test(&mut self, cx: &mut Context<Self>) {
+        if self.proxy_busy {
+            return;
+        }
+        let proxy = self.current_proxy_config(cx);
+        if proxy.mode == ProxyMode::Custom {
+            if let Err(err) = build_http_client(
+                &proxy,
+                std::time::Duration::from_secs(5),
+                std::time::Duration::from_secs(10),
+            ) {
+                self.proxy_status = Some((err.to_string(), false));
+                cx.notify();
+                return;
+            }
+        }
+        self.proxy_busy = true;
+        self.proxy_status = Some(("正在测试网络代理连通性…".to_string(), true));
+        cx.notify();
+
+        let (tx, rx) = async_channel::bounded(1);
+        runtime().spawn(async move {
+            let _ = tx.send(test_proxy_connection(proxy).await).await;
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(res) = rx.recv().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.proxy_busy = false;
+                    this.proxy_status = Some(match res {
+                        Ok(msg) => (msg, true),
+                        Err(e) => (e.to_string(), false),
+                    });
+                    cx.notify();
+                });
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .detach();
     }
 
     fn reload_history(&mut self, cx: &Context<Self>) {
@@ -1978,7 +2095,306 @@ impl ConfigWindow {
             .into_any_element()
     }
 
-    // ── Tab 5: History ────────────────────────────────────────────────────────
+    // ── Tab 5: Network Proxy ──────────────────────────────────────────────────
+
+    fn render_proxy_tab(&self, cx: &Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let faint = faint_ink(cx);
+        let cfg = self.config.get();
+        let defaults = AppConfig::default();
+        let view = cx.entity().clone();
+
+        let mode_idx = match cfg.proxy.mode {
+            ProxyMode::System => 0,
+            ProxyMode::Direct => 1,
+            ProxyMode::Custom => 2,
+        };
+
+        let mode_desc = match cfg.proxy.mode {
+            ProxyMode::System => {
+                "自动读取系统代理设置与 `HTTP_PROXY` / `HTTPS_PROXY` 环境变量，适用于 Clash、v2rayN 等系统代理模式。"
+            }
+            ProxyMode::Direct => {
+                "忽略系统代理设置，所有翻译接口与 WebDAV 同步均直接发起网络连接。"
+            }
+            ProxyMode::Custom => {
+                "使用下方指定的 `HTTP` / `HTTPS` / `SOCKS5` 代理服务器，覆盖全部翻译引擎、模型拉取与 WebDAV。"
+            }
+        };
+
+        let view_mode = view.clone();
+        let mode_row = self.setting_row(
+            "proxy-mode",
+            "代理模式",
+            mode_desc,
+            cfg.proxy.mode != defaults.proxy.mode,
+            Some(Box::new(|this, window, cx| {
+                this.config.update(|c| c.proxy.mode = ProxyMode::System);
+                let next = this.config.get().proxy;
+                sync_http_proxy(&next);
+                this.proxy_status = None;
+                toast_info(window, cx, "已恢复为跟随系统代理");
+                cx.notify();
+            })),
+            SegmentedControl::new(
+                "pref-proxy-mode",
+                ["跟随系统", "直连", "自定义代理"],
+                mode_idx,
+                move |ix, window, cx| {
+                    let next_mode = match ix {
+                        0 => ProxyMode::System,
+                        1 => ProxyMode::Direct,
+                        _ => ProxyMode::Custom,
+                    };
+                    view_mode.update(cx, |this, cx| {
+                        this.config.update(|c| c.proxy.mode = next_mode);
+                        let updated = this.config.get().proxy;
+                        this.proxy_status = None;
+                        if next_mode != ProxyMode::Custom || !updated.url.trim().is_empty() {
+                            sync_http_proxy(&updated);
+                        }
+                        let msg = match next_mode {
+                            ProxyMode::System => "已切换为跟随系统代理（即时生效）",
+                            ProxyMode::Direct => "已切换为直连模式（即时生效）",
+                            ProxyMode::Custom => "已切换为自定义代理，填写地址后点击保存即可生效",
+                        };
+                        toast_info(window, cx, msg);
+                        cx.notify();
+                    });
+                },
+            ),
+            cx,
+        );
+
+        let mut mode_rows = vec![mode_row];
+        if cfg.proxy.mode != ProxyMode::Custom {
+            let test_row = self.setting_row(
+                "proxy-simple-test",
+                "网络连通性检测",
+                "验证当前网络模式访问外部翻译与 AI 接口的连通性与响应延迟。",
+                false,
+                None,
+                UiButton::new("proxy-test-simple-btn")
+                    .md()
+                    .secondary()
+                    .label(if self.proxy_busy {
+                        "测试中…"
+                    } else {
+                        "测试连通性"
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.trigger_proxy_test(cx);
+                    })),
+                cx,
+            );
+            mode_rows.push(test_row);
+        }
+
+        let custom_body = div()
+            .p(px(16.0))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .child("代理服务器地址（支持 http://、https://、socks5://、socks5h://）"),
+                    )
+                    .child(Input::new(&self.proxy_url_input)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_META))
+                            .text_color(faint)
+                            .child("常用本地地址："),
+                    )
+                    .child(
+                        UiButton::new("proxy-preset-clash")
+                            .sm()
+                            .subtle()
+                            .label("Clash (7890)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.proxy_url_input.update(cx, |s, cx| {
+                                    s.set_value("http://127.0.0.1:7890", window, cx);
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        UiButton::new("proxy-preset-v2ray-http")
+                            .sm()
+                            .subtle()
+                            .label("v2rayN HTTP (10809)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.proxy_url_input.update(cx, |s, cx| {
+                                    s.set_value("http://127.0.0.1:10809", window, cx);
+                                });
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        UiButton::new("proxy-preset-socks5")
+                            .sm()
+                            .subtle()
+                            .label("SOCKS5 (10808)")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.proxy_url_input.update(cx, |s, cx| {
+                                    s.set_value("socks5://127.0.0.1:10808", window, cx);
+                                });
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(12.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_META))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child("用户名（可选）"),
+                            )
+                            .child(Input::new(&self.proxy_user_input)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap(px(5.0))
+                            .child(
+                                div()
+                                    .text_size(px(TEXT_META))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.muted_foreground)
+                                    .child("密码（可选）"),
+                            )
+                            .child(Input::new(&self.proxy_pass_input).mask_toggle()),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(5.0))
+                    .child(
+                        div()
+                            .text_size(px(TEXT_META))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .child(desc_styled_text(
+                                "绕过代理地址（逗号分隔；`localhost` 与 `127.0.0.1` 始终自动绕过以保障本地 Ollama 正常使用）",
+                                cx,
+                            )),
+                    )
+                    .child(Input::new(&self.proxy_no_proxy_input)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(10.0))
+                    .pt(px(4.0))
+                    .child(
+                        UiButton::new("proxy-save-btn")
+                            .md()
+                            .primary()
+                            .icon(IconName::Check)
+                            .label("保存并生效")
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                match this.save_proxy_config(cx) {
+                                    Ok(saved) => {
+                                        let msg =
+                                            format!("代理配置已保存并立即生效（{}）", saved.url);
+                                        this.proxy_status = Some((msg.clone(), true));
+                                        toast_success(window, cx, "自定义代理已保存并生效");
+                                    }
+                                    Err(err) => {
+                                        this.proxy_status = Some((err.clone(), false));
+                                        toast_error(window, cx, err);
+                                    }
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        UiButton::new("proxy-test-btn")
+                            .md()
+                            .secondary()
+                            .label(if self.proxy_busy {
+                                "测试中…"
+                            } else {
+                                "测试代理连通性"
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.trigger_proxy_test(cx);
+                            })),
+                    ),
+            )
+            .into_any_element();
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .when_some(self.proxy_status.clone(), |el, (msg, is_ok)| {
+                let color = if is_ok { theme.success } else { danger_text(cx) };
+                let border_color = if is_ok { theme.success } else { theme.danger };
+                el.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .px(px(14.0))
+                        .py(px(10.0))
+                        .rounded(px(9.0))
+                        .border_1()
+                        .border_color(border_color.opacity(0.32))
+                        .bg(border_color.opacity(0.10))
+                        .text_size(px(TEXT_META))
+                        .text_color(color)
+                        .child(
+                            Icon::new(if is_ok {
+                                IconName::CircleCheck
+                            } else {
+                                IconName::CircleX
+                            })
+                            .size(px(14.0))
+                            .text_color(color),
+                        )
+                        .child(msg),
+                )
+            })
+            .child(self.card_group("代理模式", mode_rows, cx))
+            .when(cfg.proxy.mode == ProxyMode::Custom, |el| {
+                el.child(self.card_group("自定义代理服务器", vec![custom_body], cx))
+            })
+            .into_any_element()
+    }
+
+    // ── Tab 6: History ────────────────────────────────────────────────────────
 
     fn render_history_tab(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
@@ -2855,6 +3271,7 @@ impl Render for ConfigWindow {
             ConfigTab::General => self.render_general_tab(cx),
             ConfigTab::Translate => self.render_translate_tab(cx),
             ConfigTab::Hotkeys => self.render_hotkeys_tab(cx),
+            ConfigTab::Proxy => self.render_proxy_tab(cx),
             ConfigTab::History => self.render_history_tab(cx),
             ConfigTab::Backup => self.render_backup_tab(cx),
             ConfigTab::About => self.render_about_tab(cx),

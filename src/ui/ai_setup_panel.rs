@@ -1,6 +1,6 @@
-use gpui::{div, prelude::*, px, Context, Entity, FontWeight, SharedString, Window};
-use gpui_component::input::{Input, InputState};
-use gpui_component::{ActiveTheme as _, Icon, IconName};
+use gpui::{div, prelude::*, px, Context, Entity, FontWeight, SharedString, Subscription, Window};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{ActiveTheme as _, Icon, IconName, Sizable as _};
 
 use crate::config::presets::{
     build_prompt_pair, AiProviderPreset, GEMINI_SUGGESTED_MODELS, OLLAMA_SUGGESTED_MODELS,
@@ -10,8 +10,8 @@ use crate::config::{ConfigStore, ServiceInstance, ServiceKind};
 use crate::services::{fetch_models, test_service_connection};
 use crate::system::{open_url, runtime};
 use crate::ui::theme::{
-    accent_text, apply_selected_surface, faint_ink, neutral_hover, pebrel_card, settings_hairline,
-    TEXT_BODY, TEXT_LEAD, TEXT_META,
+    accent_text, apply_selected_surface, faint_ink, neutral_hover, pebrel_card, recessed_surface,
+    settings_hairline, TEXT_BODY, TEXT_LEAD, TEXT_META,
 };
 use crate::ui::widgets::{PebrelSwitch, SegmentedControl, UiButton};
 
@@ -36,11 +36,13 @@ pub struct AiSetupPanel {
     api_key_input: Entity<InputState>,
     endpoint_input: Entity<InputState>,
     model_input: Entity<InputState>,
+    model_filter_input: Entity<InputState>,
 
     fetched_models: Vec<String>,
     is_fetching_models: bool,
     fetch_notice: Option<String>,
     test_status: TestStatus,
+    _subscriptions: Vec<Subscription>,
 }
 
 impl AiSetupPanel {
@@ -71,9 +73,31 @@ impl AiSetupPanel {
         });
         let model_input = cx.new(|cx| {
             InputState::new(window, cx)
-                .placeholder("输入或点击下方模型")
+                .placeholder("输入自定义模型名或从下方列表选择")
                 .default_value(initial.model.clone())
         });
+        let model_filter_input = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("按关键词筛选模型（如 flash、claude、gpt）…")
+        });
+
+        let model_sub = cx.subscribe_in(
+            &model_input,
+            window,
+            |_this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
+        let filter_sub = cx.subscribe_in(
+            &model_filter_input,
+            window,
+            |_this, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    cx.notify();
+                }
+            },
+        );
 
         Self {
             config,
@@ -91,10 +115,12 @@ impl AiSetupPanel {
             api_key_input,
             endpoint_input,
             model_input,
+            model_filter_input,
             fetched_models: Vec::new(),
             is_fetching_models: false,
             fetch_notice: None,
             test_status: TestStatus::Idle,
+            _subscriptions: vec![model_sub, filter_sub],
         }
     }
 
@@ -143,6 +169,8 @@ impl AiSetupPanel {
             .update(cx, |s, cx| s.set_value(endpoint, window, cx));
         self.model_input
             .update(cx, |s, cx| s.set_value(model, window, cx));
+        self.model_filter_input
+            .update(cx, |s, cx| s.set_value("", window, cx));
         cx.notify();
     }
 
@@ -197,15 +225,18 @@ impl AiSetupPanel {
                     match res {
                         Ok(models) => {
                             let count = models.len();
-                            if let Some(first) = models.first().cloned() {
-                                let _ = window_handle.update(cx, |_, window, cx| {
+                            let first = models.first().cloned();
+                            let _ = window_handle.update(cx, |_, window, cx| {
+                                this.model_filter_input
+                                    .update(cx, |s, cx| s.set_value("", window, cx));
+                                if let Some(first) = first {
                                     if this.model_input.read(cx).value().trim().is_empty() {
                                         this.model_input.update(cx, |s, cx| {
                                             s.set_value(first, window, cx);
                                         });
                                     }
-                                });
-                            }
+                                }
+                            });
                             this.fetched_models = models;
                             this.fetch_notice = Some(format!("已获取 {} 个可用模型", count));
                         }
@@ -296,7 +327,7 @@ impl AiSetupPanel {
 
     fn candidate_models(&self) -> Vec<String> {
         if !self.fetched_models.is_empty() {
-            return self.fetched_models.iter().take(18).cloned().collect();
+            return self.fetched_models.clone();
         }
         match self.kind {
             ServiceKind::Gemini => GEMINI_SUGGESTED_MODELS
@@ -323,13 +354,32 @@ impl AiSetupPanel {
 impl Render for AiSetupPanel {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = cx.theme().colors;
+        let is_dark = cx.theme().is_dark();
         let mono_font = cx.theme().mono_font_family.clone();
         let hairline = settings_hairline(cx);
         let faint = faint_ink(cx);
         let hover_bg = neutral_hover(cx);
         let accent_fg = accent_text(cx);
-        let current_model = self.model_input.read(cx).value().to_string();
-        let models = self.candidate_models();
+        let selected_row_bg = colors.primary.opacity(if is_dark { 0.16 } else { 0.10 });
+        let current_model = self.model_input.read(cx).value().trim().to_string();
+        let all_models = self.candidate_models();
+        let total_models = all_models.len();
+        let filter_query = self.model_filter_input.read(cx).value().trim().to_lowercase();
+        let has_filter = !filter_query.is_empty();
+        let filtered_models: Vec<String> = if !has_filter {
+            all_models
+        } else {
+            let filter_tokens: Vec<&str> = filter_query.split_whitespace().collect();
+            all_models
+                .into_iter()
+                .filter(|m| {
+                    let lower = m.to_lowercase();
+                    filter_tokens.iter().all(|tok| lower.contains(tok))
+                })
+                .collect()
+        };
+        let show_filter_bar = total_models > 6 || has_filter;
+        let filtered_count = filtered_models.len();
 
         let mut provider_cards = Vec::new();
         for p in OPENAI_PRESETS {
@@ -550,42 +600,156 @@ impl Render for AiSetupPanel {
                                 .child(note),
                         )
                     })
-                    .child(
-                        div()
+                    // Apple HIG searchable scrollable selection list (`lists-and-tables.md` + `gemini-frontend-design` §4)
+                    .when(total_models > 0, |el| {
+                        let mut list_scroll = div()
+                            .id("ai-model-list-scroll")
+                            .w_full()
+                            .max_h(px(224.0))
+                            .overflow_y_scroll()
                             .flex()
-                            .flex_wrap()
-                            .gap(px(6.0))
-                            .children(models.into_iter().map(|m| {
+                            .flex_col();
+
+                        if filtered_models.is_empty() {
+                            list_scroll = list_scroll.child(
+                                div()
+                                    .w_full()
+                                    .px(px(12.0))
+                                    .py(px(18.0))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .text_size(px(TEXT_META))
+                                    .text_color(faint)
+                                    .child("未找到匹配的模型，可直接在上方输入自定义模型名"),
+                            );
+                        } else {
+                            for (ix, m) in filtered_models.into_iter().enumerate() {
+                                if ix > 0 {
+                                    list_scroll = list_scroll.child(
+                                        div()
+                                            .h(px(1.0))
+                                            .mx(px(12.0))
+                                            .flex_shrink_0()
+                                            .bg(hairline),
+                                    );
+                                }
                                 let active = current_model == m;
                                 let m_clone = m.clone();
-                                div()
-                                    .id(SharedString::from(format!("model-chip-{}", m)))
-                                    .cursor_pointer()
-                                    .px(px(9.0))
-                                    .py(px(5.0))
-                                    .rounded(px(7.0))
-                                    .font_family(mono_font.clone())
-                                    .text_size(px(TEXT_META))
-                                    .when(active, |el| apply_selected_surface(el, true, cx))
-                                    .when(!active, |el| {
-                                        el.border_1()
-                                            .border_color(hairline)
-                                            .hover(move |s| s.bg(hover_bg))
-                                    })
-                                    .text_color(if active {
-                                        colors.foreground
-                                    } else {
-                                        colors.muted_foreground
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.model_input.update(cx, |s, cx| {
-                                            s.set_value(m_clone.clone(), window, cx);
-                                        });
-                                        cx.notify();
-                                    }))
-                                    .child(m)
-                            })),
-                    ),
+                                list_scroll = list_scroll.child(
+                                    div()
+                                        .id(SharedString::from(format!("model-row-{}-{}", ix, m)))
+                                        .relative()
+                                        .w_full()
+                                        .min_h(px(34.0))
+                                        .flex_shrink_0()
+                                        .px(px(12.0))
+                                        .py(px(6.0))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap(px(10.0))
+                                        .cursor_pointer()
+                                        .when(active, |row| row.bg(selected_row_bg))
+                                        .when(!active, |row| row.hover(move |s| s.bg(hover_bg)))
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.model_input.update(cx, |s, cx| {
+                                                s.set_value(m_clone.clone(), window, cx);
+                                            });
+                                            cx.notify();
+                                        }))
+                                        .when(active, |row| {
+                                            row.child(
+                                                div()
+                                                    .absolute()
+                                                    .left(px(2.5))
+                                                    .top(px(7.0))
+                                                    .bottom(px(7.0))
+                                                    .w(px(2.5))
+                                                    .rounded_full()
+                                                    .bg(colors.primary),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .pl(px(if active { 4.0 } else { 0.0 }))
+                                                .font_family(mono_font.clone())
+                                                .text_size(px(TEXT_META))
+                                                .font_weight(if active {
+                                                    FontWeight::SEMIBOLD
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_color(if active {
+                                                    colors.foreground
+                                                } else {
+                                                    colors.muted_foreground
+                                                })
+                                                .child(m),
+                                        )
+                                        .when(active, |row| {
+                                            row.child(
+                                                Icon::new(IconName::Check)
+                                                    .size(px(14.0))
+                                                    .text_color(accent_fg),
+                                            )
+                                        }),
+                                );
+                            }
+                        }
+
+                        el.child(
+                            recessed_surface(cx)
+                                .rounded(px(10.0))
+                                .overflow_hidden()
+                                .when(show_filter_bar, |box_el| {
+                                    box_el
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .px(px(10.0))
+                                                .py(px(4.0))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(8.0))
+                                                .child(
+                                                    div().flex_1().min_w_0().child(
+                                                        Input::new(&self.model_filter_input)
+                                                            .appearance(false)
+                                                            .focus_bordered(false)
+                                                            .small()
+                                                            .cleanable(true)
+                                                            .prefix(
+                                                                Icon::new(IconName::Search)
+                                                                    .size(px(13.5))
+                                                                    .text_color(
+                                                                        colors.muted_foreground,
+                                                                    ),
+                                                            ),
+                                                    ),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_shrink_0()
+                                                        .text_size(px(TEXT_META))
+                                                        .text_color(faint)
+                                                        .child(if !has_filter {
+                                                            format!("{} 个", total_models)
+                                                        } else {
+                                                            format!(
+                                                                "{} / {}",
+                                                                filtered_count, total_models
+                                                            )
+                                                        }),
+                                                ),
+                                        )
+                                        .child(div().h(px(1.0)).w_full().bg(hairline))
+                                })
+                                .child(list_scroll),
+                        )
+                    }),
             )
             // Collapsible Advanced & Prompt Style (flat hairline separation, no nested card cage)
             .child(

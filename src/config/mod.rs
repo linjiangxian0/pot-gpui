@@ -339,6 +339,50 @@ impl Default for HotkeyConfig {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyMode {
+    System,
+    Direct,
+    Custom,
+}
+
+impl Default for ProxyMode {
+    fn default() -> Self {
+        Self::System
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProxyConfig {
+    #[serde(default)]
+    pub mode: ProxyMode,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub password: String,
+    #[serde(default = "default_no_proxy")]
+    pub no_proxy: String,
+}
+
+fn default_no_proxy() -> String {
+    "localhost,127.0.0.1,::1".to_string()
+}
+
+impl Default for ProxyConfig {
+    fn default() -> Self {
+        Self {
+            mode: ProxyMode::System,
+            url: String::new(),
+            username: String::new(),
+            password: String::new(),
+            no_proxy: default_no_proxy(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WebDavConfig {
     #[serde(default)]
@@ -390,6 +434,8 @@ pub struct AppConfig {
     pub ocr_lang: String,
     pub hotkeys: HotkeyConfig,
     #[serde(default)]
+    pub proxy: ProxyConfig,
+    #[serde(default)]
     pub webdav: WebDavConfig,
     pub services: Vec<ServiceInstance>,
 }
@@ -414,6 +460,7 @@ impl Default for AppConfig {
             enter_to_translate: false,
             ocr_lang: "auto".to_string(),
             hotkeys: HotkeyConfig::default(),
+            proxy: ProxyConfig::default(),
             webdav: WebDavConfig::default(),
             services: vec![
                 ServiceInstance::new_builtin(ServiceKind::BingFree),
@@ -425,14 +472,16 @@ impl Default for AppConfig {
 
 impl AppConfig {
     /// Reset appearance, behavior, and hotkey preferences to factory defaults
-    /// while preserving user-configured translation services and WebDAV credentials
+    /// while preserving user-configured translation services, proxy, and WebDAV credentials
     /// (mirrors Pebrel's non-destructive "Restore defaults" contract).
     pub fn reset_preferences_preserving_credentials(&mut self) {
         let services = std::mem::take(&mut self.services);
         let webdav = std::mem::take(&mut self.webdav);
+        let proxy = std::mem::take(&mut self.proxy);
         *self = Self::default();
         self.services = services;
         self.webdav = webdav;
+        self.proxy = proxy;
     }
 }
 
